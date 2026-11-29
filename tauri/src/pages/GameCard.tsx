@@ -71,6 +71,7 @@ export default function GameCard() {
                 champData={champData()}
                 puuids={puuids()}
                 multikills
+                timeline={false}
               />
             </div>
           </div>

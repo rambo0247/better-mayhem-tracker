@@ -18,6 +18,7 @@ pub mod lcu;
 pub mod live;
 pub mod matches;
 pub mod recap;
+pub mod recording;
 pub mod settings;
 pub mod stats;
 pub mod teammates;
@@ -557,6 +558,10 @@ contract! {
         get_update_notes = "getUpdateNotes" "app:update-notes" () -> Option<UpdateNotes>;
         open_url = "openUrl" "app:open-url" (url: Js<String>) -> ();
     }
+    recording {
+        get_game_events = "getGameEvents" "recording:game-events"
+            (game_id: Js<i64>) -> Vec<crate::recording::events::GameEvent>;
+    }
     window {
         minimize_window = "minimizeWindow" "window:minimize" () -> ();
         toggle_maximize_window = "toggleMaximizeWindow" "window:toggle-maximize" () -> ();
@@ -570,13 +575,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_holds_61_unique_channels_and_methods() {
+    fn registry_holds_62_unique_channels_and_methods() {
         let registry = registry();
-        assert_eq!(registry.len(), 61);
+        assert_eq!(registry.len(), 62);
         let channels: HashSet<_> = registry.iter().map(|c| c.channel).collect();
         let methods: HashSet<_> = registry.iter().map(|c| c.method).collect();
-        assert_eq!(channels.len(), 61, "a channel appears twice");
-        assert_eq!(methods.len(), 61, "a method appears twice");
+        assert_eq!(channels.len(), 62, "a channel appears twice");
+        assert_eq!(methods.len(), 62, "a method appears twice");
     }
 
     #[test]

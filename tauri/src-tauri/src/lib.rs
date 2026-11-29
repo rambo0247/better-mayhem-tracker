@@ -40,6 +40,7 @@ mod parity_driver;
 mod parity_shell;
 pub mod paths;
 mod quit;
+pub mod recording;
 #[cfg(feature = "parity-driver")]
 pub mod replay;
 pub mod security;

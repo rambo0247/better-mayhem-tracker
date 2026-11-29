@@ -457,6 +457,17 @@ pub trait TrackingEnv: Send + Sync {
     fn spell_data(&self) -> BoxFuture<'_, Option<Arc<SummonerSpellData>>>;
     fn live_changed(&self, snapshot: &LiveGameSnapshot);
     fn challenges_changed(&self, result: &ChallengesResult);
+    /// Each answer the running game gave a poll, for the event log. Runs on
+    /// the poll, so it must not wait on anything slow.
+    fn game_polled(&self, _poll: &GamePoll<'_>) {}
+}
+
+/// One `allgamedata` answer, as [`TrackingEnv::game_polled`] sees it.
+pub struct GamePoll<'a> {
+    pub game_id: i64,
+    pub players: &'a [LivePlayer],
+    /// `events.Events`
+    pub feed: &'a [Value],
 }
 
 /// A query on the database, failing as better-sqlite3 throws: closed, or
@@ -994,14 +1005,24 @@ impl LiveTracker {
                 by_name.insert(format!("{}#{tag}", player.name).to_lowercase(), names);
             }
         }
-        let feed = opt_prop(opt_prop(data, "events"), "Events");
-        let mut events: Vec<LiveEvent> = iterate(feed, "data.events.Events")
-            .map_err(|err| format!("TypeError: {err}"))?
+        let feed = iterate(
+            opt_prop(opt_prop(data, "events"), "Events"),
+            "data.events.Events",
+        )
+        .map_err(|err| format!("TypeError: {err}"))?;
+        let mut events: Vec<LiveEvent> = feed
             .iter()
             .filter_map(|event| describe_event(event, &by_name))
             .collect();
         events.drain(..events.len().saturating_sub(MAX_EVENTS));
         snapshot.events = events;
+        if let Some(id) = game_id.filter(|id| *id > 0.0 && id.fract() == 0.0) {
+            self.env.game_polled(&GamePoll {
+                game_id: id as i64,
+                players: &players,
+                feed: &feed,
+            });
+        }
         snapshot.players = players;
 
         if let (Some(id), Some(skin)) = (game_id.filter(|id| *id != 0.0), map_skin.as_deref())
@@ -1337,6 +1358,18 @@ impl<R: tauri::Runtime> TrackingEnv for AppEnv<R> {
     fn challenges_changed(&self, result: &ChallengesResult) {
         crate::events::challenges_changed(&self.0, result);
     }
+
+    fn game_polled(&self, poll: &GamePoll<'_>) {
+        use tauri::Manager;
+        let Some(event_log) = self.0.try_state::<crate::recording::events::EventLog>() else {
+            return;
+        };
+        if let Err(err) = with_db(self, |conn| {
+            event_log.ingest(conn, poll.game_id, poll.feed, poll.players)
+        }) {
+            log::info(format!("Storing the game's events failed: {err}"));
+        }
+    }
 }
 
 /// Manages [`Tracking`] once the app and T20's [`crate::lcu::sync::LcuSync`]
@@ -1354,6 +1387,7 @@ pub fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
             let live = LiveTracker::new(client.clone(), game, env.clone(), runtime.clone());
             let challenges = ChallengeTracker::new(client, env, runtime);
             app.manage(Tracking::new(live, challenges));
+            app.manage(crate::recording::events::EventLog::default());
             Ok(())
         })
         .build()
@@ -1749,6 +1783,7 @@ pub(crate) mod test_env {
         pub spell_keys: Mutex<Option<HashMap<String, i64>>>,
         pub spells: Mutex<Option<SummonerSpellData>>,
         events: Mutex<Vec<(String, Value)>>,
+        event_log: crate::recording::events::EventLog,
     }
 
     impl TestEnv {
@@ -1769,6 +1804,7 @@ pub(crate) mod test_env {
                 spell_keys: Mutex::default(),
                 spells: Mutex::default(),
                 events: Mutex::default(),
+                event_log: Default::default(),
             })
         }
 
@@ -1836,6 +1872,15 @@ pub(crate) mod test_env {
                 .unwrap()
                 .push(("challenges:changed".into(), payload));
         }
+
+        fn game_polled(&self, poll: &super::GamePoll<'_>) {
+            self.db
+                .with(|conn| {
+                    self.event_log
+                        .ingest(conn, poll.game_id, poll.feed, poll.players)
+                })
+                .unwrap();
+        }
     }
 
     /// Lets every task the tracker spawned run as far as it can.
@@ -1857,6 +1902,7 @@ mod tests {
     use super::*;
     use crate::dragon::{ChampionInfo, SummonerSpellInfo};
     use crate::lcu::LiveGameRef;
+    use crate::recording::events::Side;
 
     struct Rig {
         client: Arc<StubClient>,
@@ -1970,6 +2016,40 @@ mod tests {
                 icon_path: String::new(),
             },
         )]));
+    }
+
+    /// Every poll hands the game's feed to the event log, which keeps each
+    /// event once with its players resolved to champions and sides.
+    #[tokio::test]
+    async fn a_poll_stores_the_games_events() {
+        let rig = rig("events");
+        in_game(&rig);
+        rig.live.refresh().await;
+        rig.live.refresh().await;
+        let events = rig
+            .env
+            .db
+            .with(|conn| crate::recording::events::game_events(conn, 7_000_000_000))
+            .unwrap();
+        let kinds: Vec<_> = events.iter().map(|e| (e.seq, e.kind.as_str())).collect();
+        assert_eq!(
+            kinds,
+            [
+                (0, "GameStart"),
+                (1, "FirstBlood"),
+                (2, "ChampionKill"),
+                (3, "Multikill"),
+                (5, "TurretKilled"),
+                (6, "InhibKilled"),
+                (7, "Ace"),
+                (8, "FirstBrick"),
+            ]
+        );
+        let kill = &events[2];
+        let killer = kill.killer.as_ref().unwrap();
+        assert_eq!((killer.champion_id, killer.side), (Some(1), Side::Me));
+        assert_eq!(kill.victim.as_ref().unwrap().side, Side::Enemy);
+        assert_eq!(kill.assisters[0].side, Side::Ally);
     }
 
     /// The hostile-game scenario T21's verifier ran against trunk Electron:

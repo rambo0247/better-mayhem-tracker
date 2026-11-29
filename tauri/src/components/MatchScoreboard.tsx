@@ -25,6 +25,7 @@ import MultikillBadge from "./MultikillBadge";
 import { ScoreBadge } from "./ScoreCell";
 import Kda from "./Kda";
 import RiotId from "./RiotId";
+import EventTimeline from "./EventTimeline";
 
 // Two layouts, picked by the width the scoreboard is given rather than the
 // window's: the same component sits in a match row, a recap, a records dialog
@@ -53,6 +54,8 @@ export default function MatchScoreboard(props: {
   puuids: string[] | null;
   // The wide layout always has the column; this keeps it in the narrow one too
   multikills?: boolean;
+  // The event strip above the teams; the exported card leaves it out
+  timeline?: boolean;
 }) {
   const participants = createMemo(() => parseParticipants(props.detail.participants, props.puuids));
   // The user's own team leads, so the first block under a match row reads as
@@ -95,6 +98,12 @@ export default function MatchScoreboard(props: {
       }
     >
       <div class="@container space-y-3">
+        <Show when={props.timeline !== false}>
+          <EventTimeline
+            gameId={props.detail.game.game_id}
+            durationS={props.detail.game.game_duration}
+          />
+        </Show>
         <For each={teams()} keyed={([teamId]) => teamId}>
           {(team) => (
             <TeamScoreboard

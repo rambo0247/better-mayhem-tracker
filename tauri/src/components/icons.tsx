@@ -1,29 +1,6 @@
-import { omit } from "solid-js";
-import type { JSX } from "@solidjs/web";
-
-type IconProps = JSX.SvgSVGAttributes<SVGSVGElement>;
+import Icon, { type IconProps } from "./Icon";
 
 /* Stroke icons based on Lucide (https://lucide.dev), ISC license */
-
-function Icon(props: IconProps) {
-  const rest = omit(props, "children");
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="2"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      width="1em"
-      height="1em"
-      {...rest}
-    >
-      {props.children}
-    </svg>
-  );
-}
 
 export function SwordsIcon(props: IconProps) {
   return (

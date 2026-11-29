@@ -134,6 +134,14 @@ fn columns(conn: &Connection) -> Vec<(String, BTreeSet<String>)> {
         .collect()
 }
 
+/// The tables schema version 5 adds for game recording, which Electron
+/// never had.
+const RECORDING_TABLES: [&str; 3] = ["clips", "game_events", "recordings"];
+
+fn is_recording_table(table: &str) -> bool {
+    RECORDING_TABLES.contains(&table)
+}
+
 fn fresh(dir: &Path) -> Database {
     Database::open(dir, NOW_MS).expect("open a fresh database")
 }
@@ -148,19 +156,26 @@ fn a_fresh_database_has_electrons_schema_and_pragmas() {
                 .expect("the Electron schema golden"),
         )
         .expect("the golden is JSON");
-        let ours: Vec<Value> = schema(conn)
+        let (recording, electron): (Vec<_>, Vec<_>) = schema(conn)
+            .into_iter()
+            .partition(|(_, _, tbl, _)| is_recording_table(tbl));
+        let ours: Vec<Value> = electron
             .into_iter()
             .map(|(t, n, tbl, sql)| json!([t, n, tbl, sql]))
             .collect();
         assert_eq!(
             Value::Array(ours),
             golden["sqlite_master"],
-            "sqlite_master text"
+            "sqlite_master text, Electron's tables"
         );
-        assert_eq!(
-            migrations::user_version(conn)?,
-            golden["user_version"].as_i64().unwrap()
-        );
+        let tables: BTreeSet<&str> = recording
+            .iter()
+            .filter(|o| o.0 == "table")
+            .map(|o| o.1.as_str())
+            .collect();
+        assert_eq!(tables, RECORDING_TABLES.into(), "the recording tables");
+        assert_eq!(golden["user_version"].as_i64().unwrap(), 4);
+        assert_eq!(migrations::user_version(conn)?, migrations::SCHEMA_VERSION);
         let pragma = |name: &str| -> rusqlite::Result<Sql> {
             conn.pragma_query_value(None, name, |r| r.get(0))
         };
@@ -197,6 +212,8 @@ fn opening_a_current_database_leaves_the_file_byte_identical() {
     std::fs::rename(&fixture, data.join("matches.db")).unwrap();
     // fixture.ts writes in rollback mode; a player's file is always WAL
     as_electron_left_it(&data.join("matches.db"));
+    // The first open adds the recording tables; from then on it is current
+    fresh(&data).close();
     let before = bytes(&data.join("matches.db"));
     let db = fresh(&data);
     db.close();
@@ -430,8 +447,8 @@ fn a_pre_versioning_fixture_upgrades_to_the_fixture_itself() {
     let fresh_schema = reference.with(|c| Ok(schema(c))).unwrap();
 
     db.with(|conn| {
-        assert_eq!(migrations::user_version(conn)?, 4);
-        assert_eq!(columns(conn), fresh_columns, "every table has the V4 columns");
+        assert_eq!(migrations::user_version(conn)?, migrations::SCHEMA_VERSION);
+        assert_eq!(columns(conn), fresh_columns, "every table has the current columns");
         let objects = |s: &[(String, String, String, Option<String>)]| {
             s.iter()
                 .filter(|o| o.0 != "table")
@@ -534,7 +551,7 @@ fn a_hand_made_pre_versioning_database_upgrades() {
 
     let db = Database::open(&dir, NOW_MS).unwrap();
     db.with(|conn| {
-        assert_eq!(migrations::user_version(conn)?, 4);
+        assert_eq!(migrations::user_version(conn)?, migrations::SCHEMA_VERSION);
         let games = sql_rows(conn, "SELECT game_id, is_remake, puuid, game_version FROM games ORDER BY game_id");
         let row = |id: i64, remake: i64| {
             vec![Sql::Integer(id), Sql::Integer(remake), Sql::Text("owner-puuid".into()), Sql::Text("16.23".into())]
@@ -1282,9 +1299,11 @@ fn typed_cell(column: &str, value: rusqlite::types::ValueRef<'_>) -> Value {
 fn same_cells_as_electron(conn: &Connection, fixture: &str) {
     let path = manifest_dir().join("tests/fixtures").join(fixture);
     let electron: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    // Electron stops at 4; version 5 only adds the recording tables
+    assert_eq!(electron["user_version"].as_i64().unwrap(), 4);
     assert_eq!(
         migrations::user_version(conn).unwrap(),
-        electron["user_version"].as_i64().unwrap()
+        migrations::SCHEMA_VERSION
     );
     for query in electron["queries"].as_array().unwrap() {
         let sql = query["sql"].as_str().unwrap();

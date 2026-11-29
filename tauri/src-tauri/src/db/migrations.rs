@@ -20,7 +20,7 @@ use super::settings::{get_setting, set_setting};
 /// which is why each step checks for its column rather than assuming. A
 /// database `CREATE_TABLES` just built is also version 0, and lands on the
 /// same no-op path.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// `migrateHiddenQueues`: the old hide-Mayhem-Classic switch became a
 /// per-queue list. Writing the key even when nothing was hidden is what keeps
@@ -66,6 +66,9 @@ pub fn run_migrations(conn: &Connection, now_ms: i64) -> rusqlite::Result<()> {
     }
     if current < 4 {
         migrate_to_v4(conn)?;
+    }
+    if current < 5 {
+        migrate_to_v5(conn)?;
     }
 
     conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
@@ -259,6 +262,75 @@ fn migrate_to_v4(conn: &Connection) -> rusqlite::Result<()> {
     }
     Ok(())
 }
+
+/// The game recording tables. Each is new, so `IF NOT EXISTS` is the whole
+/// check. None references `games`: events land while the game is still
+/// running, before its match row exists, and media outlives a deleted match.
+/// Electron 1.2.1 stops at version 4 and never reads these, so a rollback
+/// still opens the file.
+fn migrate_to_v5(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(RECORDING_TABLES)
+}
+
+pub const RECORDING_TABLES: &str = r#"
+    -- Every event the running game's live feed reported, for every game the
+    -- app watched, recording or not. Names stay as the feed wrote them;
+    -- champion and side are resolved against the game's own player list.
+    -- A side is how the actor relates to the app's player: me, ally, enemy,
+    -- or neutral for monsters. Minions and turrets take their team's side.
+    CREATE TABLE IF NOT EXISTS game_events (
+      game_id            INTEGER NOT NULL,
+      seq                INTEGER NOT NULL,
+      kind               TEXT NOT NULL,
+      game_time_ms       INTEGER NOT NULL,
+      killer             TEXT,
+      killer_champion_id INTEGER,
+      killer_side        TEXT,
+      victim             TEXT,
+      victim_champion_id INTEGER,
+      victim_side        TEXT,
+      assisters_json     TEXT NOT NULL DEFAULT '[]',
+      detail_json        TEXT NOT NULL DEFAULT '{}',
+      PRIMARY KEY (game_id, seq)
+    );
+
+    -- Full-game recordings the settings kept. video_ms = game_time_ms +
+    -- video_offset_ms.
+    CREATE TABLE IF NOT EXISTS recordings (
+      id              INTEGER PRIMARY KEY,
+      game_id         INTEGER NOT NULL UNIQUE,
+      path            TEXT NOT NULL,
+      video_offset_ms INTEGER NOT NULL,
+      duration_ms     INTEGER NOT NULL,
+      size_bytes      INTEGER NOT NULL,
+      width           INTEGER NOT NULL,
+      height          INTEGER NOT NULL,
+      fps             INTEGER NOT NULL,
+      created_at      INTEGER NOT NULL
+    );
+
+    -- Clips cut from a game's recording. start_ms and end_ms are on that
+    -- recording's video timeline, so a clip keeps its place in the game after
+    -- the full recording is deleted. source: auto, manual or reel.
+    CREATE TABLE IF NOT EXISTS clips (
+      id             INTEGER PRIMARY KEY,
+      game_id        INTEGER NOT NULL,
+      recording_id   INTEGER REFERENCES recordings(id) ON DELETE SET NULL,
+      path           TEXT NOT NULL,
+      start_ms       INTEGER NOT NULL,
+      end_ms         INTEGER NOT NULL,
+      source         TEXT NOT NULL,
+      kind           TEXT NOT NULL,
+      title          TEXT NOT NULL,
+      favorite       INTEGER NOT NULL DEFAULT 0,
+      thumbnail_path TEXT,
+      size_bytes     INTEGER NOT NULL,
+      created_at     INTEGER NOT NULL,
+      video_offset_ms INTEGER NOT NULL DEFAULT 0,
+      UNIQUE (game_id, source, start_ms, end_ms)
+    );
+    CREATE INDEX IF NOT EXISTS idx_clips_game ON clips(game_id);
+"#;
 
 /// Copies each game owner's spells from their participant row onto
 /// `player_stats`. The owner is the game's puuid first, then the stored stats

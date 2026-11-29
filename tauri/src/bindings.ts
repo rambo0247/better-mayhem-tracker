@@ -53,6 +53,16 @@ export type DayStreak = { days: number, from: number, to: number, };
 
 export type DownloadUpdateResult = { success: boolean, error?: string, };
 
+export type EventActor = { 
+/**
+ * As the feed wrote it: a player's name, or `Minion_T100...`, `Turret_...`, `SRU_...`
+ */
+name: string, 
+/**
+ * The champion when the actor is a player
+ */
+championId: number | null, side: Side, };
+
 export type ExportCardResult = { success: boolean, path?: string, error?: string, };
 
 export type ExportDataResult = { success: boolean, path?: string, games?: number, error?: string, };
@@ -60,6 +70,21 @@ export type ExportDataResult = { success: boolean, path?: string, games?: number
 export type GameAugment = { game_id: number, slot: number, augment_id: number, };
 
 export type GameCardData = { detail: MatchDetail, mapName: string | null, profileIcon: number | null, };
+
+export type GameEvent = { seq: number, 
+/**
+ * The feed's EventName (`ChampionKill`, `Multikill`, `Ace`, `FirstBlood`,
+ * `TurretKilled`, ...) or `Bookmark`
+ */
+kind: string, gameTimeMs: number, 
+/**
+ * The killer; for `Ace` the acer, for `FirstBlood` the recipient
+ */
+killer: EventActor | null, victim: EventActor | null, assisters: Array<EventActor>, 
+/**
+ * The feed's own fields (`KillStreak`, `AcingTeam`, `TurretKilled`, ...)
+ */
+detail: Record<string, unknown>, };
 
 export type GameRecap = { detail: MatchDetail, mapName: string | null, score: number | null, scoreBadge: ScoreBadge | null, placements: Array<RecapPlacement>, milestones: Array<RecapMilestone>, session: RecapSession, streak: RecapStreak | null, champion: RecapChampion, career: RecapCareer, challenges: Array<RecapChallenge>, };
 
@@ -167,6 +192,8 @@ export type SeasonRecap = { season: SeasonSummary, seasons: Array<SeasonSummary>
 
 export type SeasonSummary = { id: string, name: string, start: string | null, end: string | null, games: number, };
 
+export type Side = "me" | "ally" | "enemy" | "neutral";
+
 export type StatRecord = { value: number, match: RecordMatchRef, };
 
 export type StreakKind = "win" | "loss";
@@ -272,6 +299,7 @@ export const CHANNELS = {
   getLaunchInstall: "app:launch-install",
   getUpdateNotes: "app:update-notes",
   openUrl: "app:open-url",
+  getGameEvents: "recording:game-events",
   minimizeWindow: "window:minimize",
   toggleMaximizeWindow: "window:toggle-maximize",
   closeWindow: "window:close",
@@ -414,6 +442,8 @@ export const createCommands = (call: Transport) => ({
     call<UpdateNotes | null>("app:update-notes", {}, []),
   openUrl: (url: string): Promise<void> =>
     call<void>("app:open-url", { url }, [url]).then(() => undefined),
+  getGameEvents: (gameId: number): Promise<Array<GameEvent>> =>
+    call<Array<GameEvent>>("recording:game-events", { gameId }, [gameId]),
   minimizeWindow: (): Promise<void> =>
     call<void>("window:minimize", {}, []).then(() => undefined),
   toggleMaximizeWindow: (): Promise<void> =>
