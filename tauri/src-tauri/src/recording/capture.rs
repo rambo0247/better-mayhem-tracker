@@ -284,7 +284,9 @@ impl Recorder for Unsupported {
 pub fn platform_recorder() -> Arc<dyn Recorder> {
     #[cfg(target_os = "macos")]
     return super::macos::recorder();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    return super::windows::recorder();
+    #[cfg(not(any(target_os = "macos", windows)))]
     Arc::new(Unsupported)
 }
 

@@ -15,3 +15,5 @@ pub mod service;
 pub mod settings;
 pub mod storage;
 pub mod sync;
+#[cfg(windows)]
+mod windows;
