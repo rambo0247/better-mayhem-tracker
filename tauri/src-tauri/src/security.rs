@@ -46,6 +46,12 @@ impl Effects {
         self.perform(Effect::OpenPath(path.to_path_buf()));
     }
 
+    /// One of the OS's own settings panes, by a URL this app spells itself:
+    /// `x-apple.systempreferences:` on macOS, `ms-settings:` on Windows.
+    pub fn open_settings_pane(&self, url: &'static str) {
+        self.perform(Effect::OpenExternal(url.to_owned()));
+    }
+
     /// What was recorded since the last call. Always empty for the OS.
     pub fn take(&self) -> Vec<Effect> {
         match self {

@@ -557,10 +557,21 @@ contract! {
         get_launch_install = "getLaunchInstall" "app:launch-install" () -> Option<UpdateInfo>;
         get_update_notes = "getUpdateNotes" "app:update-notes" () -> Option<UpdateNotes>;
         open_url = "openUrl" "app:open-url" (url: Js<String>) -> ();
+        restart_app = "restartApp" "app:restart" () -> ();
     }
     recording {
         get_game_events = "getGameEvents" "recording:game-events"
             (game_id: Js<i64>) -> Vec<crate::recording::events::GameEvent>;
+        get_recording_capabilities = "getRecordingCapabilities" "recording:capabilities"
+            () -> crate::recording::capture::Capabilities;
+        request_recording_permission = "requestRecordingPermission" "recording:request-permission"
+            (kind: Js<String>) -> crate::recording::capture::PermissionState;
+        open_permission_settings = "openPermissionSettings" "recording:open-permission-settings"
+            (kind: Js<String>) -> ();
+        get_mic_devices = "getMicDevices" "recording:mic-devices" () -> Vec<crate::recording::capture::MicDevice>;
+        get_recording_storage = "getRecordingStorage" "recording:storage" () -> recording::RecordingStorage;
+        choose_recording_folder = "chooseRecordingFolder" "recording:choose-folder" () -> Option<String>;
+        open_recording_folder = "openRecordingFolder" "recording:open-folder" () -> ();
     }
     window {
         minimize_window = "minimizeWindow" "window:minimize" () -> ();
@@ -575,13 +586,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_holds_62_unique_channels_and_methods() {
+    fn registry_holds_70_unique_channels_and_methods() {
         let registry = registry();
-        assert_eq!(registry.len(), 62);
+        assert_eq!(registry.len(), 70);
         let channels: HashSet<_> = registry.iter().map(|c| c.channel).collect();
         let methods: HashSet<_> = registry.iter().map(|c| c.method).collect();
-        assert_eq!(channels.len(), 62, "a channel appears twice");
-        assert_eq!(methods.len(), 62, "a method appears twice");
+        assert_eq!(channels.len(), 70, "a channel appears twice");
+        assert_eq!(methods.len(), 70, "a method appears twice");
     }
 
     #[test]

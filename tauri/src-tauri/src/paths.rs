@@ -116,6 +116,12 @@ impl Paths {
         self.ensure("backups")
     }
 
+    /// Recorded games and clips, unless Settings names another folder. Beside
+    /// the data folder for the same reason backups are.
+    pub fn recordings_dir(&self) -> io::Result<PathBuf> {
+        self.ensure("recordings")
+    }
+
     pub fn log_dir(&self) -> io::Result<PathBuf> {
         self.ensure("logs")
     }

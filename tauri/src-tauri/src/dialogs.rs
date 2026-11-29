@@ -140,9 +140,14 @@ impl Dialogs {
                         filter.extensions.iter().map(String::as_str).collect();
                     dialog = dialog.add_filter(&filter.name, &extensions);
                 }
-                dialog.pick_file(move |path| {
+                let send = move |path| {
                     let _ = tx.send(path);
-                });
+                };
+                if options.properties.iter().any(|p| p == "openDirectory") {
+                    dialog.pick_folder(send);
+                } else {
+                    dialog.pick_file(send);
+                }
                 rx.await.ok().flatten()?.into_path().ok()
             }
             _ => self.scripted_answer(Shown::Open(options), |a| a.open),

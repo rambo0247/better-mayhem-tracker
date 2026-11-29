@@ -130,3 +130,13 @@ fn js_string(value: &Js<String>) -> String {
         None => "undefined".to_owned(),
     }
 }
+
+/// Relaunches the app, for a macOS grant that only applies to a new process.
+/// Golden replay records effects instead of performing them, and restarts
+/// nothing.
+pub async fn restart_app<R: Runtime>(ctx: Ctx<R>) -> CommandResult<()> {
+    if matches!(*ctx.app.state::<Effects>(), Effects::System) {
+        ctx.app.request_restart();
+    }
+    Ok(())
+}

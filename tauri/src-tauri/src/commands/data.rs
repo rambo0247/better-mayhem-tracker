@@ -113,7 +113,7 @@ fn owned<R: Runtime>(ctx: &Ctx<R>) -> Ctx<R> {
 
 /// The dialogs this app shows: the OS's unless the app manages a scripted
 /// [`Dialogs`], as golden replay and parity lanes do.
-fn dialogs<R: Runtime>(ctx: &Ctx<R>) -> &Dialogs {
+pub(super) fn dialogs<R: Runtime>(ctx: &Ctx<R>) -> &Dialogs {
     static SYSTEM: Dialogs = Dialogs::System;
     ctx.app
         .try_state::<Dialogs>()

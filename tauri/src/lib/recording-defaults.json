@@ -1,0 +1,28 @@
+{
+  "enabled": false,
+  "keep": "clips",
+  "clipEvents": {
+    "doubleKill": false,
+    "tripleKill": true,
+    "quadraKill": true,
+    "pentaKill": true,
+    "ace": true,
+    "firstBlood": false,
+    "killStreak": false,
+    "deaths": false,
+    "bookmarks": true
+  },
+  "allyMultikills": false,
+  "secondsBefore": 15,
+  "secondsAfter": 5,
+  "quality": "p1080At60",
+  "gameAudio": { "enabled": true, "volume": 100 },
+  "discordAudio": { "enabled": false, "volume": 100 },
+  "micAudio": { "enabled": false, "volume": 100 },
+  "micDevice": null,
+  "bookmarkHotkey": false,
+  "hotkey": "F9",
+  "folder": null,
+  "maxStorageGb": 20,
+  "keepFullGamesDays": 7
+}

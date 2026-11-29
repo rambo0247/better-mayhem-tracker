@@ -21,6 +21,12 @@ export type BackfillResult = { added: number, scanned: number, checked: number, 
 
 export type BackupInfo = { file: string, created: number, size: number, games: number | null, reason: string, };
 
+export type Capabilities = { screen: PermissionState, microphone: PermissionState, 
+/**
+ * Per-app audio (game, Discord)
+ */
+appAudio: boolean, appAudioReason: string | null, supported: boolean, unsupportedReason: string | null, };
+
 export type CardSpec = { "kind": "game", gameId: number, } | { "kind": "season", seasonId: string, queue?: number, account?: string, hideFriends?: boolean, };
 
 export type Cell = string | null;
@@ -134,9 +140,13 @@ export type MatchSort = "date" | "kda" | "kills" | "duration" | "score" | "damag
 
 export type MatchSortDir = "asc" | "desc";
 
+export type MicDevice = { id: string, name: string, isDefault: boolean, };
+
 export type MultikillType = "doubles" | "triples" | "quadras" | "pentas";
 
 export type Multikills = { doubles: number, triples: number, quadras: number, pentas: number, };
+
+export type PermissionState = "granted" | "denied" | "notDetermined" | "needsRestart" | "lost" | "notNeeded" | "unsupported";
 
 export type PlayerRecord = { games: number, wins: number, kills: number, deaths: number, assists: number, lastPlayed: number, };
 
@@ -167,6 +177,8 @@ export type RecentFormGame = { win: number, game_id: number, };
 export type RecordBests = { kills: StatRecord | null, deaths: StatRecord | null, assists: StatRecord | null, kda: StatRecord | null, score: StatRecord | null, killingSpree: StatRecord | null, damage: StatRecord | null, damageTaken: StatRecord | null, healing: StatRecord | null, gold: StatRecord | null, fastestWin: StatRecord | null, longestGame: StatRecord | null, };
 
 export type RecordMatchRef = { game_id: number, game_creation: number, game_duration: number, queue_id: number, champion_id: number, win: number, kills: number, deaths: number, assists: number, };
+
+export type RecordingStorage = { folder: string, usedBytes: number, };
 
 export type RecordsData = { totalGames: number, bests: RecordBests, winStreak: StreakRecord | null, lossStreak: StreakRecord | null, };
 
@@ -299,7 +311,15 @@ export const CHANNELS = {
   getLaunchInstall: "app:launch-install",
   getUpdateNotes: "app:update-notes",
   openUrl: "app:open-url",
+  restartApp: "app:restart",
   getGameEvents: "recording:game-events",
+  getRecordingCapabilities: "recording:capabilities",
+  requestRecordingPermission: "recording:request-permission",
+  openPermissionSettings: "recording:open-permission-settings",
+  getMicDevices: "recording:mic-devices",
+  getRecordingStorage: "recording:storage",
+  chooseRecordingFolder: "recording:choose-folder",
+  openRecordingFolder: "recording:open-folder",
   minimizeWindow: "window:minimize",
   toggleMaximizeWindow: "window:toggle-maximize",
   closeWindow: "window:close",
@@ -442,8 +462,24 @@ export const createCommands = (call: Transport) => ({
     call<UpdateNotes | null>("app:update-notes", {}, []),
   openUrl: (url: string): Promise<void> =>
     call<void>("app:open-url", { url }, [url]).then(() => undefined),
+  restartApp: (): Promise<void> =>
+    call<void>("app:restart", {}, []).then(() => undefined),
   getGameEvents: (gameId: number): Promise<Array<GameEvent>> =>
     call<Array<GameEvent>>("recording:game-events", { gameId }, [gameId]),
+  getRecordingCapabilities: (): Promise<Capabilities> =>
+    call<Capabilities>("recording:capabilities", {}, []),
+  requestRecordingPermission: (kind: string): Promise<PermissionState> =>
+    call<PermissionState>("recording:request-permission", { kind }, [kind]),
+  openPermissionSettings: (kind: string): Promise<void> =>
+    call<void>("recording:open-permission-settings", { kind }, [kind]).then(() => undefined),
+  getMicDevices: (): Promise<Array<MicDevice>> =>
+    call<Array<MicDevice>>("recording:mic-devices", {}, []),
+  getRecordingStorage: (): Promise<RecordingStorage> =>
+    call<RecordingStorage>("recording:storage", {}, []),
+  chooseRecordingFolder: (): Promise<string | null> =>
+    call<string | null>("recording:choose-folder", {}, []),
+  openRecordingFolder: (): Promise<void> =>
+    call<void>("recording:open-folder", {}, []).then(() => undefined),
   minimizeWindow: (): Promise<void> =>
     call<void>("window:minimize", {}, []).then(() => undefined),
   toggleMaximizeWindow: (): Promise<void> =>

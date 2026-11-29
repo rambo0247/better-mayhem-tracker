@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { BackfillResult } from "../bindings";
 import { readFileSync } from "node:fs";
 import {
@@ -6,8 +6,13 @@ import {
   backfillProgressLine,
   flipQueue,
   importProgressLine,
+  formatStorage,
   parseHiddenQueues,
+  parseRecordingSettings,
+  permissionView,
+  RECORDING_DEFAULTS,
   toggleWrite,
+  type RecordingSettings,
 } from "./settings-model";
 
 const count = (n: number) => n.toLocaleString("en-US");
@@ -90,4 +95,119 @@ test("backfill outcomes cover added, none, cancelled and both limits", () => {
   expect(backfillOutcome(result({ limit: { kind: "paging" } }), count, day)).toContain(
     "100-game paging limit",
   );
+});
+
+describe("recording settings", () => {
+  test("nothing stored is the spec's defaults", () => {
+    const s = parseRecordingSettings(null);
+    expect(s).toEqual(RECORDING_DEFAULTS);
+    expect(s.enabled).toBe(false);
+    expect(s.keep).toBe("clips");
+    expect(s.quality).toBe("p1080At60");
+    expect([s.secondsBefore, s.secondsAfter]).toEqual([15, 5]);
+    expect(s.clipEvents).toEqual({
+      doubleKill: false,
+      tripleKill: true,
+      quadraKill: true,
+      pentaKill: true,
+      ace: true,
+      firstBlood: false,
+      killStreak: false,
+      deaths: false,
+      bookmarks: true,
+    });
+    expect([s.gameAudio.enabled, s.discordAudio.enabled, s.micAudio.enabled]).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    expect([s.maxStorageGb, s.keepFullGamesDays, s.bookmarkHotkey, s.hotkey]).toEqual([
+      20,
+      7,
+      false,
+      "F9",
+    ]);
+  });
+
+  test("every field of the type round-trips, so the defaults file holds them all", () => {
+    const full: RecordingSettings = {
+      enabled: true,
+      keep: "both",
+      clipEvents: {
+        doubleKill: true,
+        tripleKill: false,
+        quadraKill: false,
+        pentaKill: false,
+        ace: false,
+        firstBlood: true,
+        killStreak: true,
+        deaths: true,
+        bookmarks: false,
+      },
+      allyMultikills: true,
+      secondsBefore: 10,
+      secondsAfter: 8,
+      quality: "nativeAt60",
+      gameAudio: { enabled: false, volume: 50 },
+      discordAudio: { enabled: true, volume: 150 },
+      micAudio: { enabled: true, volume: 80 },
+      micDevice: "mic-1",
+      bookmarkHotkey: true,
+      hotkey: "F8",
+      folder: "/videos",
+      maxStorageGb: 50,
+      keepFullGamesDays: 3,
+    };
+    expect(parseRecordingSettings(JSON.stringify(full))).toEqual(full);
+  });
+
+  test("a stored value keeps its fields, takes defaults for the rest, and is clamped", () => {
+    const s = parseRecordingSettings(
+      JSON.stringify({
+        enabled: "yes",
+        clipEvents: { deaths: true },
+        secondsBefore: 600,
+        gameAudio: { volume: -5 },
+        maxStorageGb: 0,
+        extra: 1,
+      }),
+    );
+    expect(s.enabled).toBe(false);
+    expect(s.clipEvents.deaths).toBe(true);
+    expect(s.clipEvents.tripleKill).toBe(true);
+    expect(s.secondsBefore).toBe(60);
+    expect(s.gameAudio).toEqual({ enabled: true, volume: 0 });
+    expect(s.maxStorageGb).toBe(1);
+    expect("extra" in s).toBe(false);
+  });
+
+  test("garbage or an unknown quality is the defaults", () => {
+    expect(parseRecordingSettings("{")).toEqual(RECORDING_DEFAULTS);
+    expect(parseRecordingSettings(JSON.stringify({ quality: "8k" }))).toEqual(RECORDING_DEFAULTS);
+    expect(parseRecordingSettings(42)).toEqual(RECORDING_DEFAULTS);
+  });
+
+  test("formatStorage", () => {
+    expect(formatStorage(0)).toBe("0 MB");
+    expect(formatStorage(345_600_000)).toBe("346 MB");
+    expect(formatStorage(12_345_000_000)).toBe("12.3 GB");
+  });
+
+  test("permissionView offers the fix each state needs", () => {
+    expect(permissionView("granted", "Microphone")).toMatchObject({ tone: "ok", settings: false });
+    expect(permissionView("denied", "Microphone")).toMatchObject({
+      tone: "bad",
+      settings: true,
+      restart: false,
+    });
+    expect(permissionView("needsRestart", "Screen Recording")).toMatchObject({
+      tone: "warn",
+      settings: true,
+      restart: true,
+    });
+    const lost = permissionView("lost", "Screen Recording");
+    expect(lost.label).toBe("Permission lost");
+    expect(lost.note).toContain("not recorded");
+    expect(lost.restart).toBe(true);
+  });
 });
