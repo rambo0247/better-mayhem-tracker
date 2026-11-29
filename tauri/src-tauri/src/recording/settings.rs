@@ -24,6 +24,16 @@ pub enum Keep {
     Both,
 }
 
+impl Keep {
+    pub fn clips(self) -> bool {
+        matches!(self, Self::Clips | Self::Both)
+    }
+
+    pub fn full_game(self) -> bool {
+        matches!(self, Self::FullGame | Self::Both)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipEvents {
@@ -120,6 +130,10 @@ impl RecordingSettings {
             source.volume = source.volume.min(200);
         }
         self.max_storage_gb = self.max_storage_gb.max(1);
+    }
+
+    pub fn max_storage_bytes(&self) -> u64 {
+        u64::from(self.max_storage_gb) * 1_000_000_000
     }
 
     pub fn load(conn: &Connection) -> rusqlite::Result<Self> {

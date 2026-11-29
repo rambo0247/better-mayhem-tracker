@@ -4,6 +4,7 @@
 pub mod app;
 pub mod capture;
 pub mod events;
+pub mod finish;
 pub mod machine;
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -11,6 +12,8 @@ pub mod media;
 pub mod mixer;
 pub mod permissions;
 pub mod pipeline;
+pub mod plan;
+pub mod retention;
 pub mod service;
 pub mod settings;
 pub mod storage;

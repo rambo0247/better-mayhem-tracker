@@ -11,18 +11,19 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::capture::{
     ActiveCapture, AudioRequest, CaptureEvent, GAME_WINDOW_TITLE, MuxMessage, MuxSink,
-    PermissionState, Recorder, StartRequest, VideoFormat, WindowInfo,
+    PermissionState, Recorder, StartRequest, VideoFormat, WindowInfo, output_size,
 };
+use super::finish::{self, Sidecar};
 use super::machine::{Action, Input, State, step};
-use super::media::{self, FragmentWriter};
+use super::media::FragmentWriter;
 use super::mixer::Mixer;
 use super::pipeline::AudioPipeline;
+use super::retention;
 use super::settings::RecordingSettings;
 use super::sync::video_offset_ms;
 use crate::db::Database;
@@ -139,7 +140,6 @@ impl RecordingService {
 struct Session {
     game_id: i64,
     t0: Instant,
-    fps: u32,
     capture: Box<dyn ActiveCapture>,
     pipeline: Option<AudioPipeline>,
     mux: JoinHandle<io::Result<Option<VideoFormat>>>,
@@ -149,6 +149,7 @@ struct Session {
     first_poll: Option<(i64, f64)>,
     partial: PathBuf,
     folder: PathBuf,
+    sidecar: Sidecar,
 }
 
 const NO_ORIGIN: i64 = i64::MIN;
@@ -168,6 +169,7 @@ struct Worker {
 
 impl Worker {
     fn run(mut self, rx: Receiver<Message>) {
+        self.recover();
         loop {
             let waiting =
                 matches!(self.state, State::WaitingForWindow { .. }) || self.awaiting_game_id;
@@ -302,11 +304,25 @@ impl Worker {
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        if session.game_id != game_id || session.first_poll.is_some() || read_at < session.t0 {
+        if session.game_id != game_id || read_at < session.t0 {
             return;
         }
-        let read_at_us = read_at.duration_since(session.t0).as_micros() as i64;
-        session.first_poll = Some((read_at_us, game_time_s));
+        if session.first_poll.is_none() {
+            let read_at_us = read_at.duration_since(session.t0).as_micros() as i64;
+            session.first_poll = Some((read_at_us, game_time_s));
+        }
+        // The video's first keyframe may land after the first poll; the
+        // offset waits for both, and the sidecar keeps it for a crash
+        let origin = session.origin_us.load(Ordering::SeqCst);
+        if session.sidecar.offset_ms.is_none()
+            && origin != NO_ORIGIN
+            && let Some((read_at_us, game_time_s)) = session.first_poll
+        {
+            session.sidecar.offset_ms = Some(video_offset_ms(origin, read_at_us, game_time_s));
+            if let Err(err) = finish::write_sidecar(&session.partial, &session.sidecar) {
+                log::info(format!("Writing the capture's sidecar failed: {err}"));
+            }
+        }
     }
 
     fn capture_event(&mut self, event: CaptureEvent) {
@@ -347,9 +363,17 @@ impl Worker {
     fn open_session(&self, game_id: i64, window: WindowInfo) -> Result<Session, String> {
         let settings = self.env.settings();
         let folder = self.env.folder(&settings).map_err(|e| e.to_string())?;
-        let games = folder.join("games");
-        std::fs::create_dir_all(&games).map_err(|e| e.to_string())?;
-        let partial = games.join(format!("{game_id}.partial.mp4"));
+        let partial = finish::partial_path(&folder, game_id);
+        std::fs::create_dir_all(partial.parent().expect("in games/")).map_err(|e| e.to_string())?;
+        let (width, height) = output_size((window.width, window.height), settings.quality);
+        let sidecar = Sidecar {
+            game_id,
+            width,
+            height,
+            fps: settings.quality.fps(),
+            offset_ms: None,
+        };
+        finish::write_sidecar(&partial, &sidecar).map_err(|e| e.to_string())?;
 
         let t0 = Instant::now();
         let (tx, rx) = mpsc::channel();
@@ -398,7 +422,6 @@ impl Worker {
         Ok(Session {
             game_id,
             t0,
-            fps: settings.quality.fps(),
             capture,
             pipeline,
             mux,
@@ -406,6 +429,7 @@ impl Worker {
             first_poll: None,
             partial,
             folder,
+            sidecar,
         })
     }
 
@@ -447,7 +471,7 @@ impl Worker {
             .map_err(|_| "the writer stopped unexpectedly".to_string())?
             .map_err(|e| e.to_string())?;
         let Some(format) = format else {
-            std::fs::remove_file(&session.partial).ok();
+            finish::discard(&session.partial);
             return Err("no video reached the file".into());
         };
         let origin = session.origin_us.load(Ordering::SeqCst);
@@ -460,63 +484,81 @@ impl Worker {
                 0
             }
         };
-        let saved = SavedGame {
-            game_id: session.game_id,
-            partial: session.partial,
-            folder: session.folder,
-            offset_ms,
+        let sidecar = Sidecar {
             width: format.width,
             height: format.height,
-            fps: session.fps,
+            offset_ms: Some(offset_ms),
+            ..session.sidecar
         };
-        keep_full_game(self.env.as_ref(), &saved).map_err(|e| e.to_string())
+        self.finish(&session.folder, &session.partial, &sidecar)
     }
-}
 
-/// A capture's finished fragmented file and what's known about it.
-pub struct SavedGame {
-    pub game_id: i64,
-    pub partial: PathBuf,
-    pub folder: PathBuf,
-    pub offset_ms: i64,
-    pub width: u32,
-    pub height: u32,
-    pub fps: u32,
-}
+    /// Clips, the full game if kept, then the folder brought within its limits.
+    fn finish(&self, folder: &Path, partial: &Path, sidecar: &Sidecar) -> Result<(), String> {
+        let settings = self.env.settings();
+        let db = self.env.db().ok_or("the database is closed")?;
+        let kept = finish::finish_game(db, &settings, folder, partial, sidecar, self.env.now_ms())
+            .map_err(|e| e.to_string())?;
+        log::info(format!(
+            "Game {} saved: {} clip(s){}",
+            sidecar.game_id,
+            kept.clips,
+            if kept.full_game {
+                " and the full game"
+            } else {
+                ""
+            }
+        ));
+        self.retention(folder, &settings);
+        Ok(())
+    }
 
-/// Rewrites the capture as a seekable progressive file and records it.
-fn keep_full_game(env: &dyn RecordingEnv, game: &SavedGame) -> io::Result<()> {
-    let movie = media::read(&game.partial)?;
-    let duration_ms = media::duration_ms(&movie);
-    let path = game
-        .folder
-        .join("games")
-        .join(format!("{}.mp4", game.game_id));
-    let size = media::write(&path, &movie)?;
-    std::fs::remove_file(&game.partial).ok();
-    let Some(db) = env.db() else {
-        return Err(io::Error::other("the database is closed"));
-    };
-    db.with(|conn| {
-        conn.execute(
-            "INSERT OR REPLACE INTO recordings
-               (game_id, path, video_offset_ms, duration_ms, size_bytes, width, height, fps, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![
-                game.game_id,
-                path.display().to_string(),
-                game.offset_ms,
-                duration_ms as i64,
-                size as i64,
-                game.width,
-                game.height,
-                game.fps,
-                env.now_ms(),
-            ],
-        )
-    })
-    .map_err(|e| io::Error::other(e.message))?;
-    Ok(())
+    fn retention(&self, folder: &Path, settings: &RecordingSettings) {
+        let Some(db) = self.env.db() else {
+            return;
+        };
+        let now = self.env.now_ms();
+        let result = db.with(|conn| {
+            retention::apply(
+                conn,
+                folder,
+                settings.keep_full_games_days,
+                settings.max_storage_bytes(),
+                now,
+            )
+        });
+        match result {
+            Ok(gone) if !gone.is_empty() => {
+                log::info(format!(
+                    "Retention deleted {} recording(s) or clip(s)",
+                    gone.len()
+                ));
+            }
+            Ok(_) => {}
+            Err(err) => log::info(format!("Retention failed: {}", err.message)),
+        }
+    }
+
+    /// At start: captures a crash left behind are finished as if their game
+    /// had just ended, then the folder is brought within its limits.
+    fn recover(&self) {
+        let settings = self.env.settings();
+        let Ok(folder) = self.env.folder(&settings) else {
+            return;
+        };
+        for (partial, sidecar) in finish::leftover_captures(&folder) {
+            match self.finish(&folder, &partial, &sidecar) {
+                Ok(()) => self.env.game_saved(sidecar.game_id),
+                Err(err) => {
+                    log::info(format!(
+                        "A capture left by a crash could not be saved: {err}"
+                    ));
+                    finish::discard(&partial);
+                }
+            }
+        }
+        self.retention(&folder, &settings);
+    }
 }
 
 /// The mux thread: everything the capture and the audio thread encode, into
@@ -588,6 +630,8 @@ mod tests {
     use crate::recording::capture::{
         AacEncoder, AudioFormat, Capabilities, CaptureError, MicDevice, Packet,
     };
+    use crate::recording::media;
+    use crate::recording::settings::Keep;
 
     const AVCC: &str =
         "0142c00dffe100186742c00dd90141fb0110000003001000000303c0f142a48001000568cb83cb20";
@@ -715,6 +759,7 @@ mod tests {
         fn settings(&self) -> RecordingSettings {
             RecordingSettings {
                 enabled: true,
+                keep: Keep::Both,
                 ..Default::default()
             }
         }
@@ -765,6 +810,16 @@ mod tests {
             screen: PermissionState::Granted,
             looks: AtomicUsize::new(0),
         });
+        // A bookmark a second after the poll below: inside the 2 s video
+        env.db
+            .with(|conn| {
+                conn.execute(
+                    "INSERT INTO game_events (game_id, seq, kind, game_time_ms)
+                     VALUES (42, 1000000, 'Bookmark', 31000)",
+                    [],
+                )
+            })
+            .unwrap();
         let service = RecordingService::start(recorder, env.clone());
         service.client_status(LcuStatus::Connected);
         service.client_status(LcuStatus::Ingame);
@@ -786,6 +841,7 @@ mod tests {
 
         let games = env.dir.join("recordings/games");
         assert!(!games.join("42.partial.mp4").exists());
+        assert!(!games.join("42.partial.json").exists());
         let movie = media::read(&games.join("42.mp4")).unwrap();
         let duration = media::duration_ms(&movie);
         assert!((1800..=2800).contains(&duration), "{duration} ms");
@@ -803,6 +859,31 @@ mod tests {
         assert_eq!((stored_ms, fps), (duration as i64, 60));
         // Read about 0.5 s into the video at game time 30 s
         assert!((-29_700..=-29_300).contains(&offset), "{offset}");
+        // The bookmark's clip: cut from the start (15 s before it is before
+        // the video), linked to the kept full game
+        let (kind, start, end, linked, clip_path): (String, i64, i64, bool, String) = env
+            .db
+            .with(|conn| {
+                conn.query_row(
+                    "SELECT kind, start_ms, end_ms,
+                            recording_id = (SELECT id FROM recordings WHERE game_id = 42), path
+                     FROM clips WHERE game_id = 42",
+                    [],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                        ))
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!((kind.as_str(), start, linked), ("bookmark", 0, true));
+        assert!(end > 1000 && end as u64 <= duration + 50, "{end}");
+        assert!(media::read(Path::new(&clip_path)).is_ok());
         let statuses = env.statuses.lock().unwrap().clone();
         let names: Vec<_> = statuses
             .iter()
@@ -852,6 +933,80 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         assert_eq!(quiet.status(), RecordingStatus::Ready);
         drop(service);
+    }
+
+    /// A force-quit mid-game leaves the fragmented capture and its sidecar;
+    /// the next start finishes it like any other game.
+    #[test]
+    fn a_capture_a_crash_left_is_finished_at_the_next_start() {
+        let (env, saved) = env("crash");
+        let folder = env.dir.join("recordings");
+        let partial = finish::partial_path(&folder, 42);
+        std::fs::create_dir_all(partial.parent().unwrap()).unwrap();
+        let avcc = (0..AVCC.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&AVCC[i..i + 2], 16).unwrap())
+            .collect();
+        let format = VideoFormat {
+            width: 320,
+            height: 240,
+            avcc,
+        };
+        let mut writer = FragmentWriter::create(&partial, &format, None).unwrap();
+        for frame in 0..100i64 {
+            writer
+                .push_video(Packet {
+                    pts_us: frame * 33_333,
+                    keyframe: frame % 30 == 0,
+                    data: vec![0, 0, 0, 2, 0x65, frame as u8],
+                })
+                .unwrap();
+        }
+        // Killed here: no finish, so only the closed fragments are on disk
+        drop(writer);
+        finish::write_sidecar(
+            &partial,
+            &Sidecar {
+                game_id: 42,
+                width: 320,
+                height: 240,
+                fps: 30,
+                offset_ms: Some(-29_000),
+            },
+        )
+        .unwrap();
+        env.db
+            .with(|conn| {
+                conn.execute(
+                    "INSERT INTO game_events (game_id, seq, kind, game_time_ms)
+                     VALUES (42, 1000000, 'Bookmark', 30000)",
+                    [],
+                )
+            })
+            .unwrap();
+        let recorder = Arc::new(FakeRecorder {
+            screen: PermissionState::Granted,
+            looks: AtomicUsize::new(0),
+        });
+        let _service = RecordingService::start(recorder, env.clone());
+        assert_eq!(saved.recv_timeout(Duration::from_secs(10)), Ok(42));
+        assert!(!partial.exists());
+        let (duration, offset, clips): (i64, i64, i64) = env
+            .db
+            .with(|conn| {
+                conn.query_row(
+                    "SELECT duration_ms, video_offset_ms,
+                            (SELECT COUNT(*) FROM clips WHERE game_id = 42)
+                     FROM recordings WHERE game_id = 42",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+            })
+            .unwrap();
+        // Three whole seconds were closed into fragments before the kill
+        assert!((1900..=3100).contains(&duration), "{duration} ms");
+        assert_eq!((offset, clips), (-29_000, 1));
+        std::fs::remove_dir_all(&env.dir).ok();
     }
 
     #[test]
