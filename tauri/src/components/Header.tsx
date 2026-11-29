@@ -5,6 +5,7 @@ import { api } from "../lib/api-shim";
 import { useLcuStatus } from "../hooks/useLcuStatus";
 import { useRecapBadge } from "../hooks/useRecapBadge";
 import type { LcuStatus, SeasonSummary, UpdateInfo, UpdateNotes } from "../lib/types";
+import type { RecordingStatus } from "../bindings";
 import UpdateDialog from "./UpdateDialog";
 import WhatsNewDialog from "./WhatsNewDialog";
 import BrandMark from "./BrandMark";
@@ -179,6 +180,55 @@ function ClientCard(props: { status: LcuStatus; rail: boolean }) {
         </div>
       </Show>
     </div>
+  );
+}
+
+// What recording is doing, shown only while it's doing something or when a
+// game went unrecorded, which links to the setting that fixes it
+const RECORDING_LINE: Partial<
+  Record<RecordingStatus["state"], { label: string; dot: string; pulse?: boolean }>
+> = {
+  waiting: { label: "Recording starts with the game", dot: "bg-lol-text" },
+  recording: { label: "Recording", dot: "bg-lol-loss", pulse: true },
+  saving: { label: "Saving clips", dot: "bg-lol-gold", pulse: true },
+  notRecorded: { label: "Game not recorded", dot: "bg-lol-loss" },
+};
+
+function RecordingLine(props: { rail: boolean }) {
+  const [status, setStatus] = createSignal<RecordingStatus>({ state: "off" });
+  onSettled(() => {
+    void api.getRecordingStatus().then((s) => s && setStatus(s));
+    return api.onRecordingStatus(setStatus);
+  });
+  const line = () => RECORDING_LINE[status().state];
+  const reason = () => {
+    const s = status();
+    return s.state === "notRecorded" ? s.reason : undefined;
+  };
+  return (
+    <Show when={line()}>
+      {(view) => (
+        <a
+          href={hashHref("/settings?section=recording")}
+          role="status"
+          aria-label={view().label}
+          title={reason() ?? view().label}
+          data-recording={status().state}
+          class={[
+            "flex items-center gap-2 rounded-md text-[12px] text-lol-text transition-colors hover:text-lol-text-bright",
+            props.rail ? "mx-auto h-6 w-6 justify-center" : "px-3 py-1",
+            status().state === "notRecorded" && "text-lol-loss hover:text-lol-loss",
+          ]}
+        >
+          <span
+            class={["h-2 w-2 shrink-0 rounded-full", view().dot, view().pulse && "live-pulse"]}
+          />
+          <Show when={!props.rail}>
+            <span class="truncate">{view().label}</span>
+          </Show>
+        </a>
+      )}
+    </Show>
   );
 }
 
@@ -456,6 +506,7 @@ export default function Header() {
             )}
           </Show>
           <SettingsLink rail={rail()} />
+          <RecordingLine rail={rail()} />
           <ClientCard status={status()} rail={rail()} />
         </div>
       </aside>

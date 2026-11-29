@@ -36,6 +36,10 @@ export interface Api extends ReturnType<typeof createCommands> {
     callback: (progress: RendererEvents["data:import-progress"]) => void,
   ) => Unsubscribe;
   onMaximizedChanged: (callback: (maximized: boolean) => void) => Unsubscribe;
+  onRecordingStatus: (
+    callback: (status: RendererEvents["recording:status"]) => void,
+  ) => Unsubscribe;
+  onRecordingReady: (callback: (gameId: number) => void) => Unsubscribe;
 }
 
 // What lib.rs's boot script sets before any page script runs
@@ -245,6 +249,8 @@ export function createApi(
     onUpdateInstallFailed: subscribe("update:install-failed"),
     onImportProgress: subscribe("data:import-progress"),
     onMaximizedChanged: subscribe("window:maximized-changed"),
+    onRecordingStatus: subscribe("recording:status"),
+    onRecordingReady: subscribe("recording:ready"),
   };
 }
 

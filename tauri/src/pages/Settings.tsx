@@ -1,4 +1,5 @@
 import { createEffect, createSignal, For, onSettled, Show, type Accessor } from "solid-js";
+import { useSearchParams } from "@solidjs/router";
 import {
   DEFAULT_SESSION_GROUPING,
   SESSION_GROUPING_SETTING,
@@ -806,6 +807,9 @@ function SectionNav() {
   // a page too short to scroll that far, until the player scrolls by hand
   let picked: SectionId | null = null;
 
+  // `?section=recording` from a link elsewhere opens on that section
+  const [params] = useSearchParams<{ section?: string }>();
+
   onSettled(() => {
     const scroller = document.getElementById(sectionDomId("general"))?.closest("main");
     if (!scroller) return;
@@ -833,6 +837,12 @@ function SectionNav() {
       update();
     };
     const byHand = ["wheel", "touchmove", "keydown", "mousedown"] as const;
+    const asked = SECTIONS.find((section) => section.id === params.section);
+    if (asked) {
+      picked = asked.id;
+      setActive(asked.id);
+      document.getElementById(sectionDomId(asked.id))?.scrollIntoView({ block: "start" });
+    }
     update();
     scroller.addEventListener("scroll", update, { passive: true });
     for (const name of byHand) scroller.addEventListener(name, release, { passive: true });

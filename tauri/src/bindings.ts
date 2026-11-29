@@ -178,6 +178,8 @@ export type RecordBests = { kills: StatRecord | null, deaths: StatRecord | null,
 
 export type RecordMatchRef = { game_id: number, game_creation: number, game_duration: number, queue_id: number, champion_id: number, win: number, kills: number, deaths: number, assists: number, };
 
+export type RecordingStatus = { "state": "off" } | { "state": "ready" } | { "state": "waiting", gameId: number, } | { "state": "recording", gameId: number, } | { "state": "saving", gameId: number, } | { "state": "notRecorded", gameId: number | null, reason: string, };
+
 export type RecordingStorage = { folder: string, usedBytes: number, };
 
 export type RecordsData = { totalGames: number, bests: RecordBests, winStreak: StreakRecord | null, lossStreak: StreakRecord | null, };
@@ -320,6 +322,7 @@ export const CHANNELS = {
   getRecordingStorage: "recording:storage",
   chooseRecordingFolder: "recording:choose-folder",
   openRecordingFolder: "recording:open-folder",
+  getRecordingStatus: "recording:status",
   minimizeWindow: "window:minimize",
   toggleMaximizeWindow: "window:toggle-maximize",
   closeWindow: "window:close",
@@ -339,6 +342,8 @@ export interface RendererEvents {
   "update:install-failed": string;
   "window:maximized-changed": boolean;
   "data:import-progress": ImportProgress;
+  "recording:status": RecordingStatus;
+  "recording:ready": number;
 }
 
 /**
@@ -480,6 +485,8 @@ export const createCommands = (call: Transport) => ({
     call<string | null>("recording:choose-folder", {}, []),
   openRecordingFolder: (): Promise<void> =>
     call<void>("recording:open-folder", {}, []).then(() => undefined),
+  getRecordingStatus: (): Promise<RecordingStatus> =>
+    call<RecordingStatus>("recording:status", {}, []),
   minimizeWindow: (): Promise<void> =>
     call<void>("window:minimize", {}, []).then(() => undefined),
   toggleMaximizeWindow: (): Promise<void> =>

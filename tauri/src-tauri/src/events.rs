@@ -12,6 +12,7 @@ use crate::commands::app::UpdateInfo;
 use crate::commands::data::ImportProgress;
 use crate::commands::lcu::{BackfillOutcome, BackfillProgress, LcuStatus};
 use crate::commands::live::{ChallengesResult, LiveGameSnapshot};
+use crate::recording::service::RecordingStatus;
 
 #[derive(Clone, Copy)]
 pub struct EventSpec {
@@ -87,6 +88,8 @@ events! {
     update_install_failed "update:install-failed" (String);
     maximized_changed "window:maximized-changed" (bool);
     import_progress "data:import-progress" (ImportProgress);
+    recording_status "recording:status" (RecordingStatus);
+    recording_ready "recording:ready" (i64);
 }
 
 #[cfg(test)]
@@ -100,11 +103,11 @@ mod tests {
     use crate::commands::lcu::BackfillResult;
 
     #[test]
-    fn eleven_unique_events() {
+    fn thirteen_unique_events() {
         let specs = event_specs();
-        assert_eq!(specs.len(), 11);
+        assert_eq!(specs.len(), 13);
         let names: std::collections::HashSet<_> = specs.iter().map(|s| s.name).collect();
-        assert_eq!(names.len(), 11);
+        assert_eq!(names.len(), 13);
     }
 
     #[test]
@@ -189,6 +192,8 @@ mod tests {
                 imported: 1,
             },
         );
+        recording_status(handle, &RecordingStatus::Recording { game_id: 7 });
+        recording_ready(handle, &7);
 
         let heard = heard.lock().unwrap().clone();
         let names: Vec<&str> = heard.iter().map(|(name, _)| name.as_str()).collect();
@@ -200,6 +205,11 @@ mod tests {
         let payload = |name: &str| heard.iter().find(|(n, _)| n == name).unwrap().1.clone();
         assert_eq!(payload("lcu:status-changed"), "\"connected\"");
         assert_eq!(payload("lcu:games-updated"), "null");
+        assert_eq!(
+            payload("recording:status"),
+            r#"{"state":"recording","gameId":7}"#
+        );
+        assert_eq!(payload("recording:ready"), "7");
         assert_eq!(payload("update:progress"), "50");
         assert_eq!(payload("update:installing"), r#"{"hasUpdate":false}"#);
         assert_eq!(

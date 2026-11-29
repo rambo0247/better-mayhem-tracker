@@ -1,7 +1,7 @@
 //! The settings the page may read and write, and whether autostart is
 //! offered. Ported by T11 and T23.
 
-use tauri::Runtime;
+use tauri::{Manager, Runtime};
 
 use rusqlite::params;
 
@@ -47,6 +47,7 @@ pub async fn set_setting<R: Runtime>(
         return Ok(());
     };
     let key = key.to_owned();
+    let recording = key == crate::recording::settings::RECORDING_SETTING;
     // better-sqlite3 binds the value as the page sent it
     db::run(&ctx, move |conn| {
         conn.prepare_cached("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")?
@@ -63,7 +64,15 @@ pub async fn set_setting<R: Runtime>(
         }
         Ok(())
     })
-    .await
+    .await?;
+    if recording
+        && let Some(service) = ctx
+            .app
+            .try_state::<crate::recording::service::RecordingService>()
+    {
+        service.settings_changed();
+    }
+    Ok(())
 }
 
 /// How `console.warn` prints the refused key.

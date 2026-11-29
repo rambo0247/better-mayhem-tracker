@@ -1,0 +1,879 @@
+//! Records real games: follows the client in and out of games, drives the
+//! state machine in [`super::machine`], runs the capture, and writes the
+//! game's files when it ends. One thread owns all of it, so nothing here
+//! ever waits on the live poll or the poll on it.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use super::capture::{
+    ActiveCapture, AudioRequest, CaptureEvent, GAME_WINDOW_TITLE, MuxMessage, MuxSink,
+    PermissionState, Recorder, StartRequest, VideoFormat, WindowInfo,
+};
+use super::machine::{Action, Input, State, step};
+use super::media::{self, FragmentWriter};
+use super::mixer::Mixer;
+use super::pipeline::AudioPipeline;
+use super::settings::RecordingSettings;
+use super::sync::video_offset_ms;
+use crate::db::Database;
+use crate::lcu::LcuStatus;
+use crate::log;
+
+/// What the sidebar and Settings show about recording right now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum RecordingStatus {
+    /// Recording is switched off in Settings
+    Off,
+    /// On, and waiting for a game
+    Ready,
+    /// A game is on; its window hasn't opened yet
+    Waiting {
+        game_id: i64,
+    },
+    Recording {
+        game_id: i64,
+    },
+    Saving {
+        game_id: i64,
+    },
+    /// The last game, or this one, wasn't recorded, and why
+    NotRecorded {
+        game_id: Option<i64>,
+        reason: String,
+    },
+}
+
+/// What the service needs from the app. The app's is in `lib.rs`; tests hold
+/// their own.
+pub trait RecordingEnv: Send + Sync + 'static {
+    fn settings(&self) -> RecordingSettings;
+    fn folder(&self, settings: &RecordingSettings) -> io::Result<PathBuf>;
+    fn db(&self) -> Option<&Database>;
+    fn now_ms(&self) -> i64;
+    /// The game the client says is on, from its gameflow session
+    fn live_game_id(&self) -> Option<i64>;
+    fn status_changed(&self, status: &RecordingStatus);
+    /// A game's media was written
+    fn game_saved(&self, game_id: i64);
+}
+
+enum Message {
+    Client(LcuStatus),
+    Poll {
+        game_id: i64,
+        game_time_s: f64,
+        read_at: Instant,
+    },
+    Capture(CaptureEvent),
+    SettingsChanged,
+}
+
+/// The handle the app keeps: it feeds the service thread and nothing else.
+#[derive(Clone)]
+pub struct RecordingService {
+    tx: Sender<Message>,
+    status: Arc<Mutex<RecordingStatus>>,
+}
+
+impl RecordingService {
+    pub fn start(recorder: Arc<dyn Recorder>, env: Arc<dyn RecordingEnv>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let status = Arc::new(Mutex::new(RecordingStatus::Off));
+        let worker = Worker {
+            recorder,
+            env,
+            tx: tx.clone(),
+            status: status.clone(),
+            state: State::Idle,
+            session: None,
+            window: None,
+            awaiting_game_id: false,
+        };
+        std::thread::Builder::new()
+            .name("bmt-recording".into())
+            .spawn(move || worker.run(rx))
+            .expect("spawn the recording thread");
+        let service = Self { tx, status };
+        service.settings_changed();
+        service
+    }
+
+    pub fn client_status(&self, status: LcuStatus) {
+        let _ = self.tx.send(Message::Client(status));
+    }
+
+    /// One answer from the game's live API: the game clock and when it was read.
+    pub fn game_polled(&self, game_id: i64, game_time_s: f64, read_at: Instant) {
+        let _ = self.tx.send(Message::Poll {
+            game_id,
+            game_time_s,
+            read_at,
+        });
+    }
+
+    pub fn settings_changed(&self) {
+        let _ = self.tx.send(Message::SettingsChanged);
+    }
+
+    pub fn status(&self) -> RecordingStatus {
+        self.status.lock().expect("status lock").clone()
+    }
+}
+
+/// The game being captured.
+struct Session {
+    game_id: i64,
+    t0: Instant,
+    fps: u32,
+    capture: Box<dyn ActiveCapture>,
+    pipeline: Option<AudioPipeline>,
+    mux: JoinHandle<io::Result<Option<VideoFormat>>>,
+    /// µs since `t0` of the first keyframe written: video time 0
+    origin_us: Arc<AtomicI64>,
+    /// The first poll answered after capture began: (µs since `t0`, game seconds)
+    first_poll: Option<(i64, f64)>,
+    partial: PathBuf,
+    folder: PathBuf,
+}
+
+const NO_ORIGIN: i64 = i64::MIN;
+
+struct Worker {
+    recorder: Arc<dyn Recorder>,
+    env: Arc<dyn RecordingEnv>,
+    tx: Sender<Message>,
+    status: Arc<Mutex<RecordingStatus>>,
+    state: State,
+    session: Option<Session>,
+    window: Option<WindowInfo>,
+    /// The client says a game is on but hasn't named it yet: the status can
+    /// arrive before the gameflow session that carries the game's id
+    awaiting_game_id: bool,
+}
+
+impl Worker {
+    fn run(mut self, rx: Receiver<Message>) {
+        loop {
+            let waiting =
+                matches!(self.state, State::WaitingForWindow { .. }) || self.awaiting_game_id;
+            let message = if waiting {
+                match rx.recv_timeout(Duration::from_secs(1)) {
+                    Ok(message) => Some(message),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match rx.recv() {
+                    Ok(message) => Some(message),
+                    Err(_) => break,
+                }
+            };
+            match message {
+                None if self.awaiting_game_id => self.client(LcuStatus::Ingame),
+                None => self.look_for_window(),
+                Some(Message::Client(status)) => self.client(status),
+                Some(Message::Poll {
+                    game_id,
+                    game_time_s,
+                    read_at,
+                }) => self.poll(game_id, game_time_s, read_at),
+                Some(Message::Capture(event)) => self.capture_event(event),
+                Some(Message::SettingsChanged) => self.settings_changed(),
+            }
+        }
+    }
+
+    /// Tells the page only about changes.
+    fn set_status(&self, status: RecordingStatus) {
+        let mut current = self.status.lock().expect("status lock");
+        if *current != status {
+            *current = status.clone();
+            drop(current);
+            self.env.status_changed(&status);
+        }
+    }
+
+    fn feed(&mut self, input: Input) {
+        let enabled = self.env.settings().enabled;
+        let (next, action) = step(self.state, input, enabled);
+        self.state = next;
+        match action {
+            Some(Action::WatchForWindow) => {
+                if let State::WaitingForWindow { game_id } = next {
+                    self.set_status(RecordingStatus::Waiting { game_id });
+                    self.look_for_window();
+                }
+            }
+            Some(Action::StartCapture { game_id }) => self.start_capture(game_id),
+            Some(Action::Finalize { game_id }) => self.finalize(game_id),
+            None => {}
+        }
+        if self.state == State::Idle && matches!(input, Input::OutOfGame | Input::ClientGone) {
+            self.idle_status();
+        }
+    }
+
+    fn idle_status(&self) {
+        let keep_problem = matches!(
+            *self.status.lock().expect("status lock"),
+            RecordingStatus::NotRecorded { .. }
+        );
+        if !keep_problem {
+            self.set_status(if self.env.settings().enabled {
+                RecordingStatus::Ready
+            } else {
+                RecordingStatus::Off
+            });
+        }
+    }
+
+    fn settings_changed(&mut self) {
+        if self.state == State::Idle {
+            let enabled = self.env.settings().enabled;
+            self.set_status(if enabled {
+                RecordingStatus::Ready
+            } else {
+                RecordingStatus::Off
+            });
+        }
+    }
+
+    fn client(&mut self, status: LcuStatus) {
+        self.awaiting_game_id = false;
+        let input = match status {
+            LcuStatus::Ingame => {
+                let game_id = self.env.live_game_id();
+                if game_id.is_none() && self.state == State::Idle {
+                    self.awaiting_game_id = true;
+                    return;
+                }
+                if self.state == State::Idle && self.env.settings().enabled {
+                    // Checked as each game starts: an update can take the grant away
+                    let screen = self.recorder.capabilities().screen;
+                    if !matches!(
+                        screen,
+                        PermissionState::Granted | PermissionState::NotNeeded
+                    ) {
+                        self.set_status(RecordingStatus::NotRecorded {
+                            game_id,
+                            reason: "Screen Recording permission is missing, so this game is not \
+                                     being recorded. Allow it again in Settings."
+                                .into(),
+                        });
+                        return;
+                    }
+                }
+                Input::InGame { game_id }
+            }
+            LcuStatus::Connected => Input::OutOfGame,
+            LcuStatus::Disconnected => Input::ClientGone,
+            LcuStatus::Connecting => return,
+        };
+        self.feed(input);
+    }
+
+    fn look_for_window(&mut self) {
+        match self.recorder.find_window(GAME_WINDOW_TITLE) {
+            Ok(Some(window)) => {
+                self.window = Some(window);
+                self.feed(Input::WindowFound);
+            }
+            Ok(None) => {}
+            Err(err) => log::info(format!("Looking for the game window failed: {}", err.0)),
+        }
+    }
+
+    fn poll(&mut self, game_id: i64, game_time_s: f64, read_at: Instant) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if session.game_id != game_id || session.first_poll.is_some() || read_at < session.t0 {
+            return;
+        }
+        let read_at_us = read_at.duration_since(session.t0).as_micros() as i64;
+        session.first_poll = Some((read_at_us, game_time_s));
+    }
+
+    fn capture_event(&mut self, event: CaptureEvent) {
+        match event {
+            CaptureEvent::WindowClosed => self.feed(Input::WindowClosed),
+            CaptureEvent::Failed(reason) => {
+                log::info(format!("Recording failed: {reason}"));
+                self.feed(Input::CaptureFailed);
+            }
+            CaptureEvent::SourceLost(source) => {
+                log::info(format!(
+                    "Recording lost a source and goes on without it: {source}"
+                ));
+            }
+        }
+    }
+
+    fn start_capture(&mut self, game_id: i64) {
+        let Some(window) = self.window.take() else {
+            return;
+        };
+        match self.open_session(game_id, window) {
+            Ok(session) => {
+                self.session = Some(session);
+                self.set_status(RecordingStatus::Recording { game_id });
+            }
+            Err(reason) => {
+                log::info(format!("Recording could not start: {reason}"));
+                self.state = State::Idle;
+                self.set_status(RecordingStatus::NotRecorded {
+                    game_id: Some(game_id),
+                    reason: format!("Recording could not start: {reason}"),
+                });
+            }
+        }
+    }
+
+    fn open_session(&self, game_id: i64, window: WindowInfo) -> Result<Session, String> {
+        let settings = self.env.settings();
+        let folder = self.env.folder(&settings).map_err(|e| e.to_string())?;
+        let games = folder.join("games");
+        std::fs::create_dir_all(&games).map_err(|e| e.to_string())?;
+        let partial = games.join(format!("{game_id}.partial.mp4"));
+
+        let t0 = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        let sink = MuxSink::new(tx);
+        let origin_us = Arc::new(AtomicI64::new(NO_ORIGIN));
+
+        let mut mixer = Mixer::new();
+        let gain = |source: super::settings::AudioSource| {
+            source.enabled.then_some(source.volume as f32 / 100.0)
+        };
+        let caps = self.recorder.capabilities();
+        let app_audio = |source| if caps.app_audio { gain(source) } else { None };
+        let audio = AudioRequest {
+            game: app_audio(settings.game_audio).map(|g| mixer.input(g)),
+            discord: app_audio(settings.discord_audio).map(|g| mixer.input(g)),
+            mic: gain(settings.mic_audio).map(|g| (settings.mic_device.clone(), mixer.input(g))),
+        };
+        let has_audio = audio.game.is_some() || audio.discord.is_some() || audio.mic.is_some();
+        let pipeline = if has_audio {
+            let encoder = self.recorder.new_aac_encoder().map_err(|e| e.0)?;
+            Some(AudioPipeline::start(mixer, encoder, sink.clone(), t0))
+        } else {
+            None
+        };
+        let mux = {
+            let (partial, origin) = (partial.clone(), origin_us.clone());
+            std::thread::Builder::new()
+                .name("bmt-recording-mux".into())
+                .spawn(move || mux(rx, &partial, &origin, has_audio))
+                .map_err(|e| e.to_string())?
+        };
+        let events = self.tx.clone();
+        let capture = self
+            .recorder
+            .start(StartRequest {
+                window,
+                quality: settings.quality,
+                t0,
+                sink,
+                audio,
+                on_event: Arc::new(move |event| {
+                    let _ = events.send(Message::Capture(event));
+                }),
+            })
+            .map_err(|e| e.0)?;
+        Ok(Session {
+            game_id,
+            t0,
+            fps: settings.quality.fps(),
+            capture,
+            pipeline,
+            mux,
+            origin_us,
+            first_poll: None,
+            partial,
+            folder,
+        })
+    }
+
+    fn finalize(&mut self, game_id: i64) {
+        self.set_status(RecordingStatus::Saving { game_id });
+        let outcome = match self.session.take() {
+            Some(session) => self.close_session(session),
+            None => Err("nothing was captured".into()),
+        };
+        self.feed(Input::Finalized);
+        match outcome {
+            Ok(()) => {
+                self.env.game_saved(game_id);
+                self.idle_status();
+            }
+            Err(reason) => {
+                log::info(format!("Game {game_id} was not saved: {reason}"));
+                self.set_status(RecordingStatus::NotRecorded {
+                    game_id: Some(game_id),
+                    reason: format!("This game's recording could not be saved: {reason}"),
+                });
+            }
+        }
+    }
+
+    fn close_session(&self, mut session: Session) -> Result<(), String> {
+        if let Err(err) = session.capture.stop() {
+            log::info(format!("Stopping the capture: {}", err.0));
+        }
+        if let Some(mut pipeline) = session.pipeline.take() {
+            pipeline.stop();
+        }
+        // Every sender is gone once both are dropped, which ends the mux thread
+        drop(session.capture);
+        drop(session.pipeline);
+        let format = session
+            .mux
+            .join()
+            .map_err(|_| "the writer stopped unexpectedly".to_string())?
+            .map_err(|e| e.to_string())?;
+        let Some(format) = format else {
+            std::fs::remove_file(&session.partial).ok();
+            return Err("no video reached the file".into());
+        };
+        let origin = session.origin_us.load(Ordering::SeqCst);
+        let offset_ms = match session.first_poll {
+            Some((read_at_us, game_time_s)) if origin != NO_ORIGIN => {
+                video_offset_ms(origin, read_at_us, game_time_s)
+            }
+            _ => {
+                log::info("No game clock reading during the recording; events line up at 0");
+                0
+            }
+        };
+        let saved = SavedGame {
+            game_id: session.game_id,
+            partial: session.partial,
+            folder: session.folder,
+            offset_ms,
+            width: format.width,
+            height: format.height,
+            fps: session.fps,
+        };
+        keep_full_game(self.env.as_ref(), &saved).map_err(|e| e.to_string())
+    }
+}
+
+/// A capture's finished fragmented file and what's known about it.
+pub struct SavedGame {
+    pub game_id: i64,
+    pub partial: PathBuf,
+    pub folder: PathBuf,
+    pub offset_ms: i64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+}
+
+/// Rewrites the capture as a seekable progressive file and records it.
+fn keep_full_game(env: &dyn RecordingEnv, game: &SavedGame) -> io::Result<()> {
+    let movie = media::read(&game.partial)?;
+    let duration_ms = media::duration_ms(&movie);
+    let path = game
+        .folder
+        .join("games")
+        .join(format!("{}.mp4", game.game_id));
+    let size = media::write(&path, &movie)?;
+    std::fs::remove_file(&game.partial).ok();
+    let Some(db) = env.db() else {
+        return Err(io::Error::other("the database is closed"));
+    };
+    db.with(|conn| {
+        conn.execute(
+            "INSERT OR REPLACE INTO recordings
+               (game_id, path, video_offset_ms, duration_ms, size_bytes, width, height, fps, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                game.game_id,
+                path.display().to_string(),
+                game.offset_ms,
+                duration_ms as i64,
+                size as i64,
+                game.width,
+                game.height,
+                game.fps,
+                env.now_ms(),
+            ],
+        )
+    })
+    .map_err(|e| io::Error::other(e.message))?;
+    Ok(())
+}
+
+/// The mux thread: everything the capture and the audio thread encode, into
+/// one crash-safe fragmented file. Waits for the video's format (and the
+/// audio's, when there is audio) before creating the file. Answers the
+/// video format once the file holds video, none when nothing arrived.
+fn mux(
+    rx: Receiver<MuxMessage>,
+    path: &Path,
+    origin_us: &AtomicI64,
+    has_audio: bool,
+) -> io::Result<Option<VideoFormat>> {
+    let mut video_format = None;
+    let mut audio_format = None;
+    let mut early = Vec::new();
+    let mut writer: Option<FragmentWriter> = None;
+    for message in rx {
+        if writer.is_none() {
+            match message {
+                MuxMessage::VideoFormat(format) => video_format = Some(format),
+                MuxMessage::AudioFormat(format) => audio_format = Some(format),
+                other => early.push(other),
+            }
+            let ready = video_format.is_some() && (audio_format.is_some() || !has_audio);
+            if ready {
+                let created = FragmentWriter::create(
+                    path,
+                    video_format.as_ref().expect("checked"),
+                    audio_format.as_ref(),
+                )?;
+                writer = Some(created);
+                for message in early.drain(..) {
+                    push(writer.as_mut().expect("just made"), message, origin_us)?;
+                }
+            }
+            continue;
+        }
+        push(writer.as_mut().expect("checked"), message, origin_us)?;
+    }
+    match writer {
+        Some(writer) => {
+            writer.finish()?;
+            Ok(video_format)
+        }
+        None => Ok(None),
+    }
+}
+
+fn push(writer: &mut FragmentWriter, message: MuxMessage, origin_us: &AtomicI64) -> io::Result<()> {
+    match message {
+        MuxMessage::Video(packet) => writer.push_video(packet)?,
+        MuxMessage::Audio(packet) => writer.push_audio(packet)?,
+        // A size change the platform should have scaled away; the file keeps its first
+        MuxMessage::VideoFormat(_) | MuxMessage::AudioFormat(_) => {}
+    }
+    if origin_us.load(Ordering::SeqCst) == NO_ORIGIN
+        && let Some(origin) = writer.video_origin_us()
+    {
+        origin_us.store(origin, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    use super::*;
+    use crate::recording::capture::{
+        AacEncoder, AudioFormat, Capabilities, CaptureError, MicDevice, Packet,
+    };
+
+    const AVCC: &str =
+        "0142c00dffe100186742c00dd90141fb0110000003001000000303c0f142a48001000568cb83cb20";
+
+    /// A window that turns up on the second look, and a capture that sends 30
+    /// frames a second with a keyframe each second, plus a tone on game audio.
+    struct FakeRecorder {
+        screen: PermissionState,
+        looks: AtomicUsize,
+    }
+
+    struct FakeCapture {
+        running: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl ActiveCapture for FakeCapture {
+        fn stop(&mut self) -> Result<(), CaptureError> {
+            self.running.store(false, Ordering::SeqCst);
+            if let Some(thread) = self.thread.take() {
+                thread.join().ok();
+            }
+            Ok(())
+        }
+    }
+
+    struct FakeAac(usize);
+
+    impl AacEncoder for FakeAac {
+        fn format(&self) -> AudioFormat {
+            AudioFormat {
+                sample_rate: 48_000,
+                channels: 2,
+                asc: vec![0x11, 0x90],
+            }
+        }
+        fn encode(&mut self, pcm: &[f32]) -> Result<Vec<Vec<u8>>, CaptureError> {
+            self.0 += pcm.len();
+            let frames = self.0 / 2048;
+            self.0 %= 2048;
+            Ok((0..frames).map(|_| vec![0x21, 0x10, 0x04]).collect())
+        }
+    }
+
+    impl Recorder for FakeRecorder {
+        fn find_window(&self, title: &str) -> Result<Option<WindowInfo>, CaptureError> {
+            assert_eq!(title, GAME_WINDOW_TITLE);
+            let looks = self.looks.fetch_add(1, Ordering::SeqCst);
+            Ok((looks >= 1).then_some(WindowInfo {
+                id: 1,
+                pid: 2,
+                width: 1280,
+                height: 720,
+            }))
+        }
+        fn start(&self, request: StartRequest) -> Result<Box<dyn ActiveCapture>, CaptureError> {
+            let running = Arc::new(AtomicBool::new(true));
+            let alive = running.clone();
+            let thread = std::thread::spawn(move || {
+                let avcc = (0..AVCC.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&AVCC[i..i + 2], 16).unwrap())
+                    .collect();
+                request.sink.video_format(VideoFormat {
+                    width: 320,
+                    height: 240,
+                    avcc,
+                });
+                let mut frame = 0i64;
+                while alive.load(Ordering::SeqCst) {
+                    let due = request.t0 + Duration::from_micros(frame as u64 * 33_333);
+                    if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                        std::thread::sleep(wait);
+                    }
+                    request.sink.video(Packet {
+                        pts_us: frame * 33_333,
+                        keyframe: frame % 30 == 0,
+                        data: vec![0, 0, 0, 2, 0x65, frame as u8],
+                    });
+                    if let Some(game) = &request.audio.game {
+                        game.push(&[0.25; 1600]);
+                    }
+                    frame += 1;
+                }
+            });
+            Ok(Box::new(FakeCapture {
+                running,
+                thread: Some(thread),
+            }))
+        }
+        fn new_aac_encoder(&self) -> Result<Box<dyn AacEncoder>, CaptureError> {
+            Ok(Box::new(FakeAac(0)))
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                screen: self.screen,
+                microphone: PermissionState::Granted,
+                app_audio: true,
+                app_audio_reason: None,
+                supported: true,
+                unsupported_reason: None,
+            }
+        }
+        fn request_screen_permission(&self) -> PermissionState {
+            self.screen
+        }
+        fn request_microphone_permission(&self) -> PermissionState {
+            PermissionState::Granted
+        }
+        fn mic_devices(&self) -> Vec<MicDevice> {
+            Vec::new()
+        }
+    }
+
+    struct TestEnv {
+        dir: PathBuf,
+        db: Database,
+        statuses: Mutex<Vec<RecordingStatus>>,
+        saved: Mutex<Sender<i64>>,
+        /// Lookups of the game's id that answer none before one answers 42
+        unnamed_lookups: AtomicUsize,
+    }
+
+    impl RecordingEnv for TestEnv {
+        fn settings(&self) -> RecordingSettings {
+            RecordingSettings {
+                enabled: true,
+                ..Default::default()
+            }
+        }
+        fn folder(&self, _: &RecordingSettings) -> io::Result<PathBuf> {
+            Ok(self.dir.join("recordings"))
+        }
+        fn db(&self) -> Option<&Database> {
+            Some(&self.db)
+        }
+        fn now_ms(&self) -> i64 {
+            1_700_000_000_000
+        }
+        fn live_game_id(&self) -> Option<i64> {
+            let left = self.unnamed_lookups.load(Ordering::SeqCst);
+            if left > 0 {
+                self.unnamed_lookups.store(left - 1, Ordering::SeqCst);
+                return None;
+            }
+            Some(42)
+        }
+        fn status_changed(&self, status: &RecordingStatus) {
+            self.statuses.lock().unwrap().push(status.clone());
+        }
+        fn game_saved(&self, game_id: i64) {
+            self.saved.lock().unwrap().send(game_id).unwrap();
+        }
+    }
+
+    fn env(name: &str) -> (Arc<TestEnv>, Receiver<i64>) {
+        let dir = std::env::temp_dir().join(format!("bmt-rec-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let env = Arc::new(TestEnv {
+            db: Database::open(&dir, 0).unwrap(),
+            dir,
+            statuses: Mutex::default(),
+            saved: Mutex::new(tx),
+            unnamed_lookups: AtomicUsize::new(0),
+        });
+        (env, rx)
+    }
+
+    #[test]
+    fn a_game_is_captured_and_kept_as_a_seekable_file_with_its_clock_offset() {
+        let (env, saved) = env("game");
+        let recorder = Arc::new(FakeRecorder {
+            screen: PermissionState::Granted,
+            looks: AtomicUsize::new(0),
+        });
+        let service = RecordingService::start(recorder, env.clone());
+        service.client_status(LcuStatus::Connected);
+        service.client_status(LcuStatus::Ingame);
+        // The window turns up on the next second's look
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !matches!(service.status(), RecordingStatus::Recording { .. }) {
+            assert!(
+                Instant::now() < deadline,
+                "never started: {:?}",
+                service.status()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        service.game_polled(42, 30.0, Instant::now());
+        std::thread::sleep(Duration::from_millis(1800));
+        service.client_status(LcuStatus::Connected);
+        assert_eq!(saved.recv_timeout(Duration::from_secs(10)), Ok(42));
+
+        let games = env.dir.join("recordings/games");
+        assert!(!games.join("42.partial.mp4").exists());
+        let movie = media::read(&games.join("42.mp4")).unwrap();
+        let duration = media::duration_ms(&movie);
+        assert!((1800..=2800).contains(&duration), "{duration} ms");
+        assert!(movie.audio.as_ref().is_some_and(|a| !a.samples.is_empty()));
+        let (offset, stored_ms, fps): (i64, i64, u32) = env
+            .db
+            .with(|conn| {
+                conn.query_row(
+                    "SELECT video_offset_ms, duration_ms, fps FROM recordings WHERE game_id = 42",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+            })
+            .unwrap();
+        assert_eq!((stored_ms, fps), (duration as i64, 60));
+        // Read about 0.5 s into the video at game time 30 s
+        assert!((-29_700..=-29_300).contains(&offset), "{offset}");
+        let statuses = env.statuses.lock().unwrap().clone();
+        let names: Vec<_> = statuses
+            .iter()
+            .map(|s| {
+                format!("{s:?}")
+                    .split([' ', '{'])
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(names, ["Ready", "Waiting", "Recording", "Saving", "Ready"]);
+        std::fs::remove_dir_all(&env.dir).ok();
+    }
+
+    /// The client's status can say "in game" a moment before its session
+    /// names the game; the recorder waits for the name instead of skipping.
+    #[test]
+    fn a_game_named_after_its_status_still_records() {
+        let (env, _saved) = env("unnamed");
+        env.unnamed_lookups.store(2, Ordering::SeqCst);
+        let recorder = Arc::new(FakeRecorder {
+            screen: PermissionState::Granted,
+            looks: AtomicUsize::new(1),
+        });
+        let service = RecordingService::start(recorder, env.clone());
+        service.client_status(LcuStatus::Ingame);
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while service.status() != (RecordingStatus::Recording { game_id: 42 }) {
+            assert!(
+                Instant::now() < deadline,
+                "never started: {:?}",
+                service.status()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Leaving the game before it's named records nothing
+        let (left, _saved) = super::tests::env("unnamed-left");
+        left.unnamed_lookups.store(usize::MAX, Ordering::SeqCst);
+        let recorder = Arc::new(FakeRecorder {
+            screen: PermissionState::Granted,
+            looks: AtomicUsize::new(1),
+        });
+        let quiet = RecordingService::start(recorder, left.clone());
+        quiet.client_status(LcuStatus::Ingame);
+        quiet.client_status(LcuStatus::Connected);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(quiet.status(), RecordingStatus::Ready);
+        drop(service);
+    }
+
+    #[test]
+    fn a_missing_screen_grant_skips_the_game_and_says_so() {
+        let (env, saved) = env("lost");
+        let recorder = Arc::new(FakeRecorder {
+            screen: PermissionState::Denied,
+            looks: AtomicUsize::new(1),
+        });
+        let service = RecordingService::start(recorder, env.clone());
+        service.client_status(LcuStatus::Ingame);
+        std::thread::sleep(Duration::from_millis(1500));
+        match service.status() {
+            RecordingStatus::NotRecorded { game_id, reason } => {
+                assert_eq!(game_id, Some(42));
+                assert!(reason.contains("not being recorded"), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+        service.client_status(LcuStatus::Connected);
+        assert!(saved.recv_timeout(Duration::from_millis(300)).is_err());
+        assert!(!env.dir.join("recordings/games").exists());
+        std::fs::remove_dir_all(&env.dir).ok();
+    }
+}

@@ -11,6 +11,11 @@ fn main() {
         use_parity_identifier();
     }
     app_version();
+    // ScreenCaptureKit arrived in macOS 12.3. Linked weakly, an older system
+    // still starts the app, and recording reports itself unsupported there.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo::rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
+    }
     // tauri-build links the Common Controls v6 manifest into binaries only, so a
     // test binary that links tauri-plugin-dialog fails to load on Windows
     // (STATUS_ENTRYPOINT_NOT_FOUND). The linker embeds it into every target instead.

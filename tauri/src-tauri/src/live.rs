@@ -457,14 +457,19 @@ pub trait TrackingEnv: Send + Sync {
     fn spell_data(&self) -> BoxFuture<'_, Option<Arc<SummonerSpellData>>>;
     fn live_changed(&self, snapshot: &LiveGameSnapshot);
     fn challenges_changed(&self, result: &ChallengesResult);
-    /// Each answer the running game gave a poll, for the event log. Runs on
-    /// the poll, so it must not wait on anything slow.
+    /// Each answer the running game gave a poll, for the event log and the
+    /// recorder's clock. Runs on the poll, so it must not wait on anything
+    /// slow.
     fn game_polled(&self, _poll: &GamePoll<'_>) {}
 }
 
 /// One `allgamedata` answer, as [`TrackingEnv::game_polled`] sees it.
 pub struct GamePoll<'a> {
     pub game_id: i64,
+    /// `gameData.gameTime`, unrounded seconds
+    pub game_time_s: f64,
+    /// When the answer was read: the wall-clock half of the video sync pair
+    pub read_at: std::time::Instant,
     pub players: &'a [LivePlayer],
     /// `events.Events`
     pub feed: &'a [Value],
@@ -924,6 +929,7 @@ impl LiveTracker {
             self.client.request_json(SESSION_PATH),
             self.game.get(ALL_GAME_DATA_PATH)
         );
+        let read_at = std::time::Instant::now();
         let (session, data) = (session.ok(), data.ok());
         let session = session.as_ref();
         let game_data = opt_prop(session, "gameData");
@@ -1019,6 +1025,8 @@ impl LiveTracker {
         if let Some(id) = game_id.filter(|id| *id > 0.0 && id.fract() == 0.0) {
             self.env.game_polled(&GamePoll {
                 game_id: id as i64,
+                game_time_s: number_or_zero(opt_prop(game, "gameTime")),
+                read_at,
                 players: &players,
                 feed: &feed,
             });
@@ -1361,6 +1369,12 @@ impl<R: tauri::Runtime> TrackingEnv for AppEnv<R> {
 
     fn game_polled(&self, poll: &GamePoll<'_>) {
         use tauri::Manager;
+        if let Some(service) = self
+            .0
+            .try_state::<crate::recording::service::RecordingService>()
+        {
+            service.game_polled(poll.game_id, poll.game_time_s, poll.read_at);
+        }
         let Some(event_log) = self.0.try_state::<crate::recording::events::EventLog>() else {
             return;
         };

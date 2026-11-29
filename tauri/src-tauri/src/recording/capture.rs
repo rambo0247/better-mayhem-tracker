@@ -282,6 +282,14 @@ impl Recorder for Unsupported {
 
 /// This platform's recorder, or one that says recording isn't supported.
 pub fn platform_recorder() -> Arc<dyn Recorder> {
+    #[cfg(target_os = "macos")]
+    return super::macos::recorder();
+    #[cfg(not(target_os = "macos"))]
+    Arc::new(Unsupported)
+}
+
+/// A recorder that never touches the OS, for golden replay.
+pub fn unsupported_recorder() -> Arc<dyn Recorder> {
     Arc::new(Unsupported)
 }
 

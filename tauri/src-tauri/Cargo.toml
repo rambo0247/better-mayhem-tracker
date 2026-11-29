@@ -151,8 +151,11 @@ objc2-app-kit = { version = "=0.3.2", features = [
   "objc2-core-graphics",
 ] }
 objc2-core-foundation = { version = "=0.3.2", features = [
+  "CFArray",
   "CFCGTypes",
   "CFData",
+  "CFDictionary",
+  "CFNumber",
   "CFLocale",
   "CFRunLoop",
   "CFString",
@@ -162,10 +165,14 @@ objc2-core-graphics = { version = "=0.3.2", features = [
   "CGColorSpace",
   "CGContext",
   "CGDataProvider",
+  "CGDirectDisplay",
+  "CGError",
   "CGImage",
+  "CGWindow",
 ] }
 objc2-foundation = { version = "=0.3.2", features = [
   "NSAppleEventDescriptor",
+  "NSBundle",
   "NSData",
   "NSDictionary",
   "NSError",
@@ -182,6 +189,72 @@ objc2-web-kit = { version = "=0.3.2", features = [
   "block2",
   "objc2-app-kit",
   "objc2-core-foundation",
+] }
+
+# Game recording on macOS: ScreenCaptureKit and AVFoundation capture,
+# VideoToolbox H.264, AudioToolbox AAC. Only the pieces recording uses.
+dispatch2 = "=0.3.1"
+objc2-audio-toolbox = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "AudioConverter",
+  "objc2-core-audio-types",
+] }
+objc2-core-audio-types = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "CoreAudioBaseTypes",
+] }
+objc2-av-foundation = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "dispatch2",
+  "objc2-core-media",
+  "AVCaptureAudioDataOutput",
+  "AVCaptureDevice",
+  "AVCaptureInput",
+  "AVCaptureOutputBase",
+  "AVCaptureSession",
+  "AVMediaFormat",
+] }
+objc2-core-media = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "CMAttachment",
+  "CMAudioClock",
+  "CMBlockBuffer",
+  "CMFormatDescription",
+  "CMSampleBuffer",
+  "CMSync",
+  "CMTime",
+  "objc2-core-audio-types",
+  "objc2-core-video",
+] }
+objc2-core-video = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "CVBase",
+  "CVBuffer",
+  "CVImageBuffer",
+  "CVPixelBuffer",
+  "CVReturn",
+] }
+objc2-screen-capture-kit = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "SCError",
+  "SCShareableContent",
+  "SCStream",
+  "block2",
+  "dispatch2",
+  "libc",
+  "objc2-core-foundation",
+  "objc2-core-graphics",
+  "objc2-core-media",
+] }
+objc2-video-toolbox = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "VTCompressionProperties",
+  "VTCompressionSession",
+  "VTErrors",
+  "VTSession",
+  "objc2-core-media",
+  "objc2-core-video",
 ] }
 
 # The per-user folder that holds the single-instance lock

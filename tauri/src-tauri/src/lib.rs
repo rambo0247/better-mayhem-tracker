@@ -527,6 +527,8 @@ pub fn run() {
             // ARAM challenges stand each day the client is up
             app.state::<live::Tracking>()
                 .start(tauri::async_runtime::handle().inner(), lcu.lcu.subscribe());
+            // Records games the same way, when Settings has it on
+            recording::app::start(app.handle(), lcu.lcu.subscribe());
             // Last, so an update never restarts the app under someone using it
             updater::start(app.handle());
             Ok(())

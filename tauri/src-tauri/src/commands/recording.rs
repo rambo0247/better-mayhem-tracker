@@ -14,10 +14,11 @@ use crate::dialogs::OpenDialog;
 use crate::js_arg::{Js, JsValue};
 use crate::paths::Paths;
 use crate::recording::capture::{
-    Capabilities, MicDevice, PermissionState, Recorder, platform_recorder,
+    Capabilities, MicDevice, PermissionState, Recorder, platform_recorder, unsupported_recorder,
 };
 use crate::recording::events::{self, GameEvent};
 use crate::recording::permissions::{self, AskedThisRun, Grant};
+use crate::recording::service::{RecordingService, RecordingStatus};
 use crate::recording::settings::RecordingSettings;
 use crate::recording::storage;
 use crate::security::Effects;
@@ -30,9 +31,15 @@ pub struct Recording {
 
 pub struct Hooks;
 impl Domain for Hooks {
-    fn register<R: Runtime>(builder: Builder<R>, _host: &Host) -> Builder<R> {
+    /// The real recorder only where effects reach the OS: golden replay must
+    /// never raise a permission prompt or capture a window.
+    fn register<R: Runtime>(builder: Builder<R>, host: &Host) -> Builder<R> {
+        let recorder = match host.effects {
+            Effects::System => platform_recorder(),
+            _ => unsupported_recorder(),
+        };
         builder.manage(Recording {
-            recorder: platform_recorder(),
+            recorder,
             asked: AskedThisRun::default(),
         })
     }
@@ -182,4 +189,11 @@ pub async fn open_recording_folder<R: Runtime>(ctx: Ctx<R>) -> CommandResult<()>
     let folder = folder_of(&ctx, &settings)?;
     ctx.app.state::<Effects>().open_path(&folder);
     Ok(())
+}
+
+pub async fn get_recording_status<R: Runtime>(ctx: Ctx<R>) -> CommandResult<RecordingStatus> {
+    Ok(ctx
+        .app
+        .try_state::<RecordingService>()
+        .map_or(RecordingStatus::Off, |service| service.status()))
 }

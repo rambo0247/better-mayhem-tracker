@@ -572,6 +572,7 @@ contract! {
         get_recording_storage = "getRecordingStorage" "recording:storage" () -> recording::RecordingStorage;
         choose_recording_folder = "chooseRecordingFolder" "recording:choose-folder" () -> Option<String>;
         open_recording_folder = "openRecordingFolder" "recording:open-folder" () -> ();
+        get_recording_status = "getRecordingStatus" "recording:status" () -> crate::recording::service::RecordingStatus;
     }
     window {
         minimize_window = "minimizeWindow" "window:minimize" () -> ();
@@ -586,13 +587,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_holds_70_unique_channels_and_methods() {
+    fn registry_holds_71_unique_channels_and_methods() {
         let registry = registry();
-        assert_eq!(registry.len(), 70);
+        assert_eq!(registry.len(), 71);
         let channels: HashSet<_> = registry.iter().map(|c| c.channel).collect();
         let methods: HashSet<_> = registry.iter().map(|c| c.method).collect();
-        assert_eq!(channels.len(), 70, "a channel appears twice");
-        assert_eq!(methods.len(), 70, "a method appears twice");
+        assert_eq!(channels.len(), 71, "a channel appears twice");
+        assert_eq!(methods.len(), 71, "a method appears twice");
     }
 
     #[test]
