@@ -19,6 +19,8 @@ export interface Playable {
   videoOffsetMs: number;
   originMs: number;
   durationMs: number;
+  /** A highlight reel: moments from across the game back to back, on no one game clock */
+  stitched?: boolean;
 }
 
 export const recordingSource = (recording: NonNullable<RecordedGame["recording"]>): Playable => ({
@@ -35,6 +37,7 @@ export const clipSource = (clip: ClipInfo): Playable => ({
   videoOffsetMs: clip.videoOffsetMs,
   originMs: clip.startMs,
   durationMs: clip.endMs - clip.startMs,
+  stitched: clip.source === "reel",
 });
 
 /** Where a game event sits inside a video: 0 is the start of that video. */
@@ -145,6 +148,7 @@ export interface PlacedMarker {
 
 /** The markers that fall inside `source`, placed on its own time. */
 export function placeMarkers(markers: Marker[], source: Playable): PlacedMarker[] {
+  if (source.stitched) return [];
   const placed: PlacedMarker[] = [];
   for (const marker of markers) {
     const mediaMs = mediaTimeMs(marker.timeMs, source);
@@ -308,4 +312,20 @@ export const clipKindLabel = (kind: string): string => CLIP_KIND_LABELS[kind] ??
 export function storageShare(usedBytes: number, maxStorageGb: number): number {
   const cap = maxStorageGb * 1e9;
   return cap > 0 ? Math.min(1, Math.max(0, usedBytes / cap)) : 0;
+}
+
+/** The shortest clip worth cutting, in ms. */
+export const MIN_CLIP_MS = 1000;
+
+/**
+ * The span a manual clip takes between the point marked and the playhead,
+ * in either order, or null when it is too short to cut.
+ */
+export function clipSpan(
+  markedMs: number,
+  nowMs: number,
+): { startMs: number; endMs: number } | null {
+  const startMs = Math.round(Math.min(markedMs, nowMs));
+  const endMs = Math.round(Math.max(markedMs, nowMs));
+  return endMs - startMs >= MIN_CLIP_MS ? { startMs, endMs } : null;
 }

@@ -13,6 +13,7 @@ import {
   startMsIn,
   videoMsAt,
   type PlaybackRequest,
+  clipSpan,
 } from "../lib/recordings";
 import ChampionIcon from "../components/ChampionIcon";
 import ClipThumb, { ClipOverlay } from "../components/ClipThumb";
@@ -20,7 +21,7 @@ import Kda from "../components/Kda";
 import { queueLabel } from "../components/QueueSelect";
 import RecordingPlayer from "../components/RecordingPlayer";
 import { ChevronLeftIcon } from "../components/icons";
-import { FilmIcon } from "../components/recordingIcons";
+import { FilmIcon, ScissorsIcon } from "../components/recordingIcons";
 
 const sourceKey = (source: { kind: string; id: number } | null) =>
   source ? `${source.kind}:${source.id}` : "";
@@ -113,6 +114,100 @@ export default function RecordingViewer() {
     if (sameVideo && nextSource) setSeek({ ms: startMsIn(g, nextSource, next) });
   };
 
+  // Clip: the first press marks where the clip starts, the second cuts it
+  // from there to the playhead. Highlight joins every clip into one reel.
+  const [marking, setMarking] = createSignal<number | null>(null);
+  const [busy, setBusy] = createSignal(false);
+  const [toolNote, setToolNote] = createSignal<string | null>(null);
+
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true);
+    setToolNote(null);
+    try {
+      await work();
+    } catch (err) {
+      setToolNote(err instanceof Error ? err.message.replace(/^.*Error: /, "") : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clipButton = (now: () => number) => {
+    const marked = marking();
+    if (marked === null) {
+      setMarking(now());
+      setToolNote("Seek to the end, then Save clip");
+      return;
+    }
+    const span = clipSpan(marked, now());
+    if (!span) {
+      setToolNote("A clip needs at least a second");
+      return;
+    }
+    const id = gameId();
+    void run(async () => {
+      await api.createClip(id, span.startMs, span.endMs);
+      setMarking(null);
+      setToolNote("Clip saved");
+    });
+  };
+
+  const highlight = () => {
+    const id = gameId();
+    void run(async () => {
+      const reel = await api.createHighlight(id);
+      await load(id);
+      // The reel is its own video, so asking for it loads it from its start
+      setRequest({ clipId: reel });
+    });
+  };
+
+  const tools = (now: () => number) => (
+    <>
+      <Show when={toolNote()}>
+        <span class="mr-2 max-w-[18rem] truncate text-[12px] text-lol-text" role="status">
+          {toolNote()}
+        </span>
+      </Show>
+      <Show when={source()?.kind === "recording"}>
+        <Show when={marking() !== null}>
+          <button
+            class="btn btn-sm"
+            disabled={busy()}
+            onClick={() => {
+              setMarking(null);
+              setToolNote(null);
+            }}
+          >
+            Cancel
+          </button>
+        </Show>
+        <button
+          class={["btn btn-sm", marking() !== null && "btn-active"]}
+          disabled={busy()}
+          title="Cut a clip from the full game"
+          onClick={() => clipButton(now)}
+        >
+          <ScissorsIcon class="h-4 w-4" />
+          {marking() === null
+            ? "Clip"
+            : `Save clip · ${formatGameTime(Math.abs(now() - marking()!))}`}
+        </button>
+      </Show>
+      <Show when={(game()?.clips.filter((c) => c.source !== "reel").length ?? 0) > 0}>
+        <button
+          class="btn btn-sm"
+          disabled={busy()}
+          title="Join every clip of this game into one highlight reel"
+          onClick={highlight}
+        >
+          <FilmIcon class="h-4 w-4" />
+          Highlight
+        </button>
+      </Show>
+    </>
+  );
+
   const champName = () => {
     const id = game()?.championId;
     return id == null ? "" : getChampionName(champData(), id);
@@ -184,6 +279,8 @@ export default function RecordingViewer() {
                           clips={g().clips}
                           startMs={startMs()}
                           seek={seek()}
+                          tools={tools}
+                          marking={marking()}
                         />
                       </div>
 

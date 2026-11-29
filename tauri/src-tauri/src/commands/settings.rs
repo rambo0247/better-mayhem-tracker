@@ -71,6 +71,8 @@ pub async fn set_setting<R: Runtime>(
             .try_state::<crate::recording::service::RecordingService>()
     {
         service.settings_changed();
+        let settings = db::run(&ctx, crate::recording::settings::RecordingSettings::load).await?;
+        crate::recording::hotkey::apply(&ctx.app, &settings);
     }
     Ok(())
 }

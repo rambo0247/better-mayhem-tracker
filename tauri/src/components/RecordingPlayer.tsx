@@ -177,8 +177,10 @@ export default function RecordingPlayer(props: {
   startMs: number;
   /** Asks the player to seek, in the video's own time; a new object each time */
   seek: { ms: number } | null;
-  /** Fills the room left in the control bar for the Clip and Highlight buttons */
-  tools?: JSX.Element;
+  /** The Clip and Highlight buttons, given the playhead in the video's own time */
+  tools?: (now: () => number) => JSX.Element;
+  /** A clip being marked: from here to the playhead, drawn on the track */
+  marking?: number | null;
 }) {
   let video: HTMLVideoElement | undefined;
   let stage: HTMLDivElement | undefined;
@@ -435,6 +437,16 @@ export default function RecordingPlayer(props: {
               )}
             </For>
             <div class="absolute inset-y-0 left-0 bg-lol-gold" style={{ width: at(time()) }} />
+            <Show when={props.marking != null}>
+              <span
+                class="absolute inset-y-0 bg-lol-blue/80"
+                data-testid="clip-marking"
+                style={{
+                  left: at(Math.min(props.marking!, time())),
+                  width: `calc(${at(Math.max(props.marking!, time()))} - ${at(Math.min(props.marking!, time()))})`,
+                }}
+              />
+            </Show>
           </div>
           <span
             class="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-lol-gold-light opacity-0 shadow transition-opacity group-hover:opacity-100"
@@ -489,7 +501,10 @@ export default function RecordingPlayer(props: {
               />
             </div>
           </div>
-          <span class="font-num ml-2 text-[13px] text-lol-text-bright" data-testid="clock">
+          <span
+            class="font-num ml-2 shrink-0 whitespace-nowrap text-[13px] text-lol-text-bright"
+            data-testid="clock"
+          >
             {formatGameTime(time())}
             <span class="text-lol-text"> / {formatGameTime(duration())}</span>
           </span>
@@ -510,9 +525,8 @@ export default function RecordingPlayer(props: {
             </ControlButton>
           </div>
 
-          {/* Room for the Clip and Highlight buttons a later change adds */}
           <div class="ml-auto flex items-center gap-1" data-slot="tools">
-            {props.tools}
+            {props.tools?.(time)}
           </div>
 
           <PopMenu

@@ -365,6 +365,7 @@ pub fn run() {
     let builder = app_builder(builder, host)
         .manage(shell::Shell::new(hidden, |line| log(line)))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(recording::hotkey::plugin())
         .on_window_event(shell::on_window_event)
         // Owns the `asset` name: Tauri's own asset protocol is off
         .register_asynchronous_uri_scheme_protocol(

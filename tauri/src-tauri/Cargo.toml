@@ -53,6 +53,8 @@ tauri-build = { version = "=3.0.0-alpha.4", features = [] }
 tauri = { version = "=3.0.0-alpha.6", features = ["devtools", "image-png", "tray-icon"] }
 tauri-runtime-wry = { version = "=3.0.0-alpha.6", features = ["devtools"] }
 tauri-plugin-dialog = "=3.0.0-alpha.4"
+# The bookmark hotkey, pressed while the game has focus
+tauri-plugin-global-shortcut = "=3.0.0-alpha.3"
 tokio = { version = "=1.54.1", features = [
   "fs",
   "macros",

@@ -3,8 +3,10 @@
 
 pub mod app;
 pub mod capture;
+pub mod editing;
 pub mod events;
 pub mod finish;
+pub mod hotkey;
 pub mod library;
 pub mod machine;
 #[cfg(target_os = "macos")]

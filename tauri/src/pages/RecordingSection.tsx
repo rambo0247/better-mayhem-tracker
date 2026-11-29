@@ -44,6 +44,12 @@ const CLIP_EVENTS: { key: keyof ClipEvents; label: string; color: string }[] = [
   { key: "bookmarks", label: "Bookmarks", color: "text-lol-text-bright" },
 ];
 
+// Function keys: no game action is bound to most of them by default
+const HOTKEY_OPTIONS = Array.from({ length: 12 }, (_, i) => ({
+  value: `F${i + 1}`,
+  label: `F${i + 1}`,
+}));
+
 const TONE_DOT: Record<PermissionTone, string> = {
   ok: "bg-lol-win",
   warn: "bg-lol-gold",
@@ -431,6 +437,27 @@ export default function RecordingSection() {
           <PermissionLine state={caps().microphone} what="Microphone" kind="microphone" />
         </Show>
       </Row>
+
+      <Row
+        title="Bookmark hotkey"
+        description="Press it during a game to mark the moment. The mark shows on the game's timeline, and gets a clip of its own while Bookmarks is picked above."
+        control={
+          <>
+            <Select
+              class={settings().bookmarkHotkey ? "w-[88px]" : "w-[88px] opacity-40"}
+              aria-label="Bookmark key"
+              value={settings().hotkey}
+              options={HOTKEY_OPTIONS}
+              onChange={(hotkey) => update({ hotkey })}
+            />
+            <Switch
+              label="Bookmark hotkey"
+              checked={settings().bookmarkHotkey}
+              onChange={() => update({ bookmarkHotkey: !settings().bookmarkHotkey })}
+            />
+          </>
+        }
+      />
 
       <Row
         title="Recordings folder"

@@ -89,7 +89,12 @@ enum Message {
 pub struct RecordingService {
     tx: Sender<Message>,
     status: Arc<Mutex<RecordingStatus>>,
+    /// The game's latest clock reading: (game, game seconds, when read)
+    last_poll: Arc<Mutex<Option<(i64, f64, Instant)>>>,
 }
+
+/// A clock reading older than this belongs to a game that has ended.
+const CLOCK_STALE: Duration = Duration::from_secs(10);
 
 impl RecordingService {
     pub fn start(recorder: Arc<dyn Recorder>, env: Arc<dyn RecordingEnv>) -> Self {
@@ -109,7 +114,11 @@ impl RecordingService {
             .name("bmt-recording".into())
             .spawn(move || worker.run(rx))
             .expect("spawn the recording thread");
-        let service = Self { tx, status };
+        let service = Self {
+            tx,
+            status,
+            last_poll: Arc::default(),
+        };
         service.settings_changed();
         service
     }
@@ -120,6 +129,7 @@ impl RecordingService {
 
     /// One answer from the game's live API: the game clock and when it was read.
     pub fn game_polled(&self, game_id: i64, game_time_s: f64, read_at: Instant) {
+        *self.last_poll.lock().expect("poll lock") = Some((game_id, game_time_s, read_at));
         let _ = self.tx.send(Message::Poll {
             game_id,
             game_time_s,
@@ -129,6 +139,19 @@ impl RecordingService {
 
     pub fn settings_changed(&self) {
         let _ = self.tx.send(Message::SettingsChanged);
+    }
+
+    /// The running game and its clock now, carried forward from the latest
+    /// poll; none outside a game.
+    pub fn game_clock(&self) -> Option<(i64, i64)> {
+        let (game_id, game_time_s, read_at) = (*self.last_poll.lock().expect("poll lock"))?;
+        let since = read_at.elapsed();
+        (since < CLOCK_STALE).then(|| {
+            (
+                game_id,
+                (game_time_s * 1000.0) as i64 + since.as_millis() as i64,
+            )
+        })
     }
 
     pub fn status(&self) -> RecordingStatus {
@@ -1006,6 +1029,28 @@ mod tests {
         // Three whole seconds were closed into fragments before the kill
         assert!((1900..=3100).contains(&duration), "{duration} ms");
         assert_eq!((offset, clips), (-29_000, 1));
+        std::fs::remove_dir_all(&env.dir).ok();
+    }
+
+    #[test]
+    fn the_game_clock_runs_on_from_the_last_poll_and_goes_quiet_after_it() {
+        let (env, _saved) = env("clock");
+        let recorder = Arc::new(FakeRecorder {
+            screen: PermissionState::Granted,
+            looks: AtomicUsize::new(0),
+        });
+        let service = RecordingService::start(recorder, env.clone());
+        assert_eq!(service.game_clock(), None);
+        service.game_polled(42, 100.0, Instant::now() - Duration::from_millis(1500));
+        let (game, ms) = service.game_clock().unwrap();
+        assert_eq!(game, 42);
+        assert!((101_500..=101_700).contains(&ms), "{ms}");
+        service.game_polled(42, 100.0, Instant::now() - Duration::from_secs(11));
+        assert_eq!(
+            service.game_clock(),
+            None,
+            "a reading this old is a finished game"
+        );
         std::fs::remove_dir_all(&env.dir).ok();
     }
 

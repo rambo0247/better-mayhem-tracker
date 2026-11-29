@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ClipInfo, EventActor, GameEvent, RecordedGame } from "../bindings";
 import { buildMarkers } from "./gameEvents";
+import * as lib from "./recordings";
 import {
   NO_FILTERS,
   SHOW_ALL_MARKERS,
@@ -297,4 +298,34 @@ describe("the library", () => {
     expect(storageShare(30e9, 20)).toBe(1);
     expect(storageShare(1, 0)).toBe(0);
   });
+});
+
+describe("clipSpan", () => {
+  test("orders the marked point and the playhead", () => {
+    expect(lib.clipSpan(12_000, 30_500.4)).toEqual({ startMs: 12_000, endMs: 30_500 });
+    expect(lib.clipSpan(30_000, 12_000)).toEqual({ startMs: 12_000, endMs: 30_000 });
+  });
+
+  test("refuses a span under a second", () => {
+    expect(lib.clipSpan(10_000, 10_999)).toBeNull();
+    expect(lib.clipSpan(10_000, 11_000)).toEqual({ startMs: 10_000, endMs: 11_000 });
+  });
+});
+
+test("a highlight reel plays on its own and draws no game markers", () => {
+  const reel = clip(9, { startMs: 0, endMs: 30_000, source: "reel", recordingId: null });
+  const source = lib.clipSource(reel);
+  expect(source.stitched).toBe(true);
+  const markers = buildMarkers([
+    {
+      seq: 1,
+      kind: "Bookmark",
+      gameTimeMs: 5_000,
+      killer: null,
+      victim: null,
+      assisters: [],
+      detail: {},
+    },
+  ]);
+  expect(lib.placeMarkers(markers, { ...source, videoOffsetMs: 0 })).toEqual([]);
 });

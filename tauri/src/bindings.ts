@@ -356,6 +356,8 @@ export const CHANNELS = {
   deleteRecording: "recording:delete-recording",
   revealMedia: "recording:reveal",
   saveClipThumbnail: "recording:save-thumbnail",
+  createClip: "recording:create-clip",
+  createHighlight: "recording:create-highlight",
   minimizeWindow: "window:minimize",
   toggleMaximizeWindow: "window:toggle-maximize",
   closeWindow: "window:close",
@@ -538,6 +540,10 @@ export const createCommands = (call: Transport) => ({
     call<void>("recording:reveal", { kind, id }, [kind, id]).then(() => undefined),
   saveClipThumbnail: (clipId: number, jpegBase64: string): Promise<void> =>
     call<void>("recording:save-thumbnail", { clipId, jpegBase64 }, [clipId, jpegBase64]).then(() => undefined),
+  createClip: (gameId: number, startMs: number, endMs: number): Promise<number> =>
+    call<number>("recording:create-clip", { gameId, startMs, endMs }, [gameId, startMs, endMs]),
+  createHighlight: (gameId: number): Promise<number> =>
+    call<number>("recording:create-highlight", { gameId }, [gameId]),
   minimizeWindow: (): Promise<void> =>
     call<void>("window:minimize", {}, []).then(() => undefined),
   toggleMaximizeWindow: (): Promise<void> =>

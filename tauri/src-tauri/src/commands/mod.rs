@@ -582,6 +582,8 @@ contract! {
         delete_recording = "deleteRecording" "recording:delete-recording" (game_id: Js<i64>) -> ();
         reveal_media = "revealMedia" "recording:reveal" (kind: Js<String>, id: Js<i64>) -> ();
         save_clip_thumbnail = "saveClipThumbnail" "recording:save-thumbnail" (clip_id: Js<i64>, jpeg_base64: Js<String>) -> ();
+        create_clip = "createClip" "recording:create-clip" (game_id: Js<i64>, start_ms: Js<i64>, end_ms: Js<i64>) -> i64;
+        create_highlight = "createHighlight" "recording:create-highlight" (game_id: Js<i64>) -> i64;
     }
     window {
         minimize_window = "minimizeWindow" "window:minimize" () -> ();
@@ -596,13 +598,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_holds_80_unique_channels_and_methods() {
+    fn registry_holds_82_unique_channels_and_methods() {
         let registry = registry();
-        assert_eq!(registry.len(), 80);
+        assert_eq!(registry.len(), 82);
         let channels: HashSet<_> = registry.iter().map(|c| c.channel).collect();
         let methods: HashSet<_> = registry.iter().map(|c| c.method).collect();
-        assert_eq!(channels.len(), 80, "a channel appears twice");
-        assert_eq!(methods.len(), 80, "a method appears twice");
+        assert_eq!(channels.len(), 82, "a channel appears twice");
+        assert_eq!(methods.len(), 82, "a method appears twice");
     }
 
     #[test]

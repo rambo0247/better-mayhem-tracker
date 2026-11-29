@@ -62,10 +62,9 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, mut changes: broadcast::Receiver<Lc
     let Some(recording) = app.try_state::<Recording>() else {
         return;
     };
-    let service = RecordingService::start(
-        recording.recorder.clone(),
-        Arc::new(AppRecording(app.clone())),
-    );
+    let env = AppRecording(app.clone());
+    super::hotkey::apply(app, &env.settings());
+    let service = RecordingService::start(recording.recorder.clone(), Arc::new(env));
     if let Some(sync) = app.try_state::<crate::lcu::sync::LcuSync>() {
         service.client_status(sync.lcu.status());
     }

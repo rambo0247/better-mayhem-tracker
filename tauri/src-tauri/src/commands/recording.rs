@@ -16,6 +16,7 @@ use crate::paths::Paths;
 use crate::recording::capture::{
     Capabilities, MicDevice, PermissionState, Recorder, platform_recorder, unsupported_recorder,
 };
+use crate::recording::editing;
 use crate::recording::events::{self, GameEvent};
 use crate::recording::library::{self, Media, MediaCount, RecordedGame};
 use crate::recording::permissions::{self, AskedThisRun, Grant};
@@ -307,4 +308,53 @@ pub async fn save_clip_thumbnail<R: Runtime>(
         Ok(())
     })
     .await
+}
+
+/// Cuts `start_ms..end_ms` of a game's full recording into a manual clip
+/// and answers its id.
+pub async fn create_clip<R: Runtime>(
+    ctx: Ctx<R>,
+    game_id: Js<i64>,
+    start_ms: Js<i64>,
+    end_ms: Js<i64>,
+) -> CommandResult<i64> {
+    let (game_id, start, end) = (whole(&game_id)?, whole(&start_ms)?, whole(&end_ms)?);
+    let now = ctx.now_ms()?;
+    let settings = db::run(&ctx, RecordingSettings::load).await?;
+    let folder = folder_of(&ctx, &settings)?;
+    let app = ctx.app.clone();
+    let id = ctx
+        .blocking(move || {
+            let db = app.state::<crate::db::Database>();
+            editing::create_manual_clip(
+                &db,
+                &folder,
+                game_id,
+                start.max(0) as u64,
+                end.max(0) as u64,
+                now,
+            )
+            .map_err(|e| CommandError::thrown(e.to_string()))
+        })
+        .await?;
+    crate::events::recording_ready(&ctx.app, &game_id);
+    Ok(id)
+}
+
+/// Joins a game's clips into its highlight reel and answers the reel's id.
+pub async fn create_highlight<R: Runtime>(ctx: Ctx<R>, game_id: Js<i64>) -> CommandResult<i64> {
+    let game_id = whole(&game_id)?;
+    let now = ctx.now_ms()?;
+    let settings = db::run(&ctx, RecordingSettings::load).await?;
+    let folder = folder_of(&ctx, &settings)?;
+    let app = ctx.app.clone();
+    let id = ctx
+        .blocking(move || {
+            let db = app.state::<crate::db::Database>();
+            editing::create_reel(&db, &folder, game_id, now)
+                .map_err(|e| CommandError::thrown(e.to_string()))
+        })
+        .await?;
+    crate::events::recording_ready(&ctx.app, &game_id);
+    Ok(id)
 }
