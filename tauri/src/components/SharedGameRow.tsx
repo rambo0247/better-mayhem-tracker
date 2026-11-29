@@ -4,6 +4,7 @@ import type { useExpandedMatch } from "../hooks/useExpandedMatch";
 import type { ChampionData, MatchListItem } from "../lib/types";
 import { formatDateTime, formatDuration, formatTimeAgo } from "../lib/format";
 import MatchScoreboard from "./MatchScoreboard";
+import MediaButton from "./MediaButton";
 import { ChevronDownIcon } from "./icons";
 
 // One game on a friend's or a group's page, drawn like a Match History row: the
@@ -21,10 +22,11 @@ export default function SharedGameRow(props: {
   return (
     <div
       class={[
-        "overflow-hidden rounded-md border transition-colors",
+        "relative overflow-hidden rounded-md border transition-colors",
         expanded() ? "border-lol-border bg-lol-card" : "border-lol-line bg-lol-card/80",
       ]}
     >
+      <MediaButton gameId={props.match.game_id} class="absolute right-[2.6rem] top-1/2 z-10 mt-1" />
       <button
         onClick={() => void props.expansion.toggleExpand(props.match.game_id)}
         aria-expanded={expanded() ? "true" : "false"}

@@ -37,6 +37,7 @@ import {
 } from "../lib/format";
 import { matchesSearch } from "../lib/search";
 import Kda from "../components/Kda";
+import MediaButton from "../components/MediaButton";
 import SearchInput from "../components/SearchInput";
 import { filterAndSort, type SortKey } from "./Champions.rows";
 
@@ -281,8 +282,11 @@ function ChampionExpanded(props: {
                         {formatDecimal(m().score!)}
                       </span>
                     </Show>
-                    <span class="font-num ml-auto shrink-0 text-[13px] text-lol-text">
-                      {formatDuration(m().game_duration)}
+                    <span class="ml-auto flex shrink-0 items-center gap-3">
+                      <MediaButton gameId={m().game_id} />
+                      <span class="font-num text-[13px] text-lol-text">
+                        {formatDuration(m().game_duration)}
+                      </span>
                     </span>
                     <span class="font-num w-14 shrink-0 text-right text-[13px] text-lol-text/70">
                       {formatTimeAgo(m().game_creation)}

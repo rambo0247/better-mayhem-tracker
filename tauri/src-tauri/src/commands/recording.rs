@@ -17,6 +17,7 @@ use crate::recording::capture::{
     Capabilities, MicDevice, PermissionState, Recorder, platform_recorder, unsupported_recorder,
 };
 use crate::recording::events::{self, GameEvent};
+use crate::recording::library::{self, Media, MediaCount, RecordedGame};
 use crate::recording::permissions::{self, AskedThisRun, Grant};
 use crate::recording::service::{RecordingService, RecordingStatus};
 use crate::recording::settings::RecordingSettings;
@@ -196,4 +197,114 @@ pub async fn get_recording_status<R: Runtime>(ctx: Ctx<R>) -> CommandResult<Reco
         .app
         .try_state::<RecordingService>()
         .map_or(RecordingStatus::Off, |service| service.status()))
+}
+
+pub async fn get_recorded_games<R: Runtime>(ctx: Ctx<R>) -> CommandResult<Vec<RecordedGame>> {
+    db::run(&ctx, library::recorded_games).await
+}
+
+pub async fn get_game_media<R: Runtime>(
+    ctx: Ctx<R>,
+    game_id: Js<i64>,
+) -> CommandResult<RecordedGame> {
+    let game_id = whole(&game_id)?;
+    db::run(&ctx, move |conn| library::game_media(conn, game_id)).await
+}
+
+pub async fn get_media_counts<R: Runtime>(ctx: Ctx<R>) -> CommandResult<Vec<MediaCount>> {
+    db::run(&ctx, library::media_counts).await
+}
+
+fn text(value: &Js<String>) -> String {
+    match value.value().and_then(JsValue::as_json) {
+        Some(serde_json::Value::String(text)) => text.clone(),
+        _ => String::new(),
+    }
+}
+
+pub async fn set_clip_favorite<R: Runtime>(
+    ctx: Ctx<R>,
+    clip_id: Js<i64>,
+    favorite: Js<bool>,
+) -> CommandResult<()> {
+    let (clip_id, favorite) = (whole(&clip_id)?, favorite.typed().unwrap_or(false));
+    db::run(&ctx, move |conn| {
+        library::set_favorite(conn, clip_id, favorite)
+    })
+    .await
+}
+
+pub async fn rename_clip<R: Runtime>(
+    ctx: Ctx<R>,
+    clip_id: Js<i64>,
+    title: Js<String>,
+) -> CommandResult<()> {
+    let (clip_id, title) = (whole(&clip_id)?, text(&title));
+    db::run(&ctx, move |conn| library::rename(conn, clip_id, &title)).await
+}
+
+pub async fn delete_clip<R: Runtime>(ctx: Ctx<R>, clip_id: Js<i64>) -> CommandResult<()> {
+    let clip_id = whole(&clip_id)?;
+    db::run(&ctx, move |conn| library::delete_clip(conn, clip_id)).await
+}
+
+pub async fn delete_recording<R: Runtime>(ctx: Ctx<R>, game_id: Js<i64>) -> CommandResult<()> {
+    let game_id = whole(&game_id)?;
+    db::run(&ctx, move |conn| library::delete_recording(conn, game_id)).await
+}
+
+/// Shows a clip's or a full game's file in Finder or Explorer.
+pub async fn reveal_media<R: Runtime>(
+    ctx: Ctx<R>,
+    kind: Js<String>,
+    id: Js<i64>,
+) -> CommandResult<()> {
+    let id = whole(&id)?;
+    let media = match text(&kind).as_str() {
+        "clip" => Media::Clip(id),
+        "recording" => Media::Recording(id),
+        _ => {
+            return Err(CommandError::named(
+                "TypeError",
+                "kind is clip or recording",
+            ));
+        }
+    };
+    if let Some(file) = db::run(&ctx, move |conn| media.file(conn)).await? {
+        ctx.app.state::<Effects>().reveal(&file);
+    }
+    Ok(())
+}
+
+/// Keeps a frame the page drew from a clip as its thumbnail: a base64 JPEG,
+/// written beside the clip.
+pub async fn save_clip_thumbnail<R: Runtime>(
+    ctx: Ctx<R>,
+    clip_id: Js<i64>,
+    jpeg_base64: Js<String>,
+) -> CommandResult<()> {
+    use base64::Engine;
+    let clip_id = whole(&clip_id)?;
+    let encoded = text(&jpeg_base64);
+    let encoded = encoded.rsplit(',').next().unwrap_or_default().to_owned();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .map_err(|e| CommandError::thrown(format!("not a base64 image: {e}")))?;
+    if !bytes.starts_with(&[0xFF, 0xD8]) {
+        return Err(CommandError::thrown("not a JPEG"));
+    }
+    db::run(&ctx, move |conn| {
+        let Some(clip) = Media::Clip(clip_id).file(conn)? else {
+            return Ok(());
+        };
+        let thumb = clip.with_extension("jpg");
+        if std::fs::write(&thumb, &bytes).is_ok() {
+            conn.execute(
+                "UPDATE clips SET thumbnail_path = ? WHERE id = ?",
+                rusqlite::params![thumb.display().to_string(), clip_id],
+            )?;
+        }
+        Ok(())
+    })
+    .await
 }

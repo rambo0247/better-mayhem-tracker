@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import type { JSX } from "@solidjs/web";
+import { Dynamic } from "@solidjs/web";
 import type { EventActor, GameEvent } from "../bindings";
+import { useMediaCounts } from "../hooks/useMediaCounts";
 import { api } from "../lib/api-shim";
 import {
   assignLanes,
@@ -10,10 +11,11 @@ import {
   type Marker,
   type MarkerSide,
 } from "../lib/gameEvents";
+import { viewerPath } from "../lib/recordings";
 import ChampionIcon from "./ChampionIcon";
 import HoverCard from "./HoverCard";
 import { ShieldIcon, SkullIcon, SwordsIcon } from "./icons";
-import { BookmarkIcon } from "./recordingIcons";
+import { BookmarkIcon, PlayIcon } from "./recordingIcons";
 
 // A game's kills, deaths, aces and bookmarks along its length, from the event
 // log the live poll kept while the game ran. Games played before the app kept
@@ -105,7 +107,7 @@ function EventLine(props: { event: GameEvent }) {
   );
 }
 
-export function MarkerCard(props: { marker: Marker; events: GameEvent[] }) {
+export function MarkerCard(props: { marker: Marker; events: GameEvent[]; watch?: boolean }) {
   const title = () => {
     const streak = largestStreak(props.marker, props.events);
     if (streak >= 2) return STREAK_NAMES[Math.min(streak, 5)]!;
@@ -131,28 +133,54 @@ export function MarkerCard(props: { marker: Marker; events: GameEvent[] }) {
         {title()}
       </div>
       <For each={props.marker.events}>{(event) => <EventLine event={event} />}</For>
+      <Show when={props.watch}>
+        <div class="label flex items-center gap-1 pt-0.5 text-[11px] text-lol-gold">
+          <PlayIcon class="h-2.5 w-2.5" fill="currentColor" />
+          Watch this moment
+        </div>
+      </Show>
     </div>
   );
 }
 
+/**
+ * One marker with its hover card. With `href` or `onSelect` it is a play
+ * button: a link to the viewer, or a handler (the viewer's own track seeks).
+ */
 export function TimelineMarker(props: {
   marker: Marker;
   events: GameEvent[];
-  children?: JSX.Element;
+  href?: string;
+  onSelect?: () => void;
+  title?: string;
 }) {
+  const playable = () => props.href !== undefined || props.onSelect !== undefined;
   return (
     <HoverCard
       width={260}
-      content={() => <MarkerCard marker={props.marker} events={props.events} />}
+      content={() => (
+        <MarkerCard marker={props.marker} events={props.events} watch={props.href !== undefined} />
+      )}
     >
-      <span class={["relative flex items-center justify-center", SIDE_TEXT[props.marker.side]]}>
+      <Dynamic
+        component={props.href !== undefined ? "a" : props.onSelect ? "button" : "span"}
+        href={props.href}
+        type={props.onSelect ? "button" : undefined}
+        onClick={props.onSelect}
+        aria-label={playable() ? props.title : undefined}
+        class={[
+          "relative flex items-center justify-center",
+          SIDE_TEXT[props.marker.side],
+          playable() ? "cursor-pointer transition-transform hover:scale-125" : "",
+        ]}
+      >
         <MarkerIcon marker={props.marker} />
         <Show when={props.marker.events.length > 1}>
           <span class="font-num absolute -right-2 -top-1.5 rounded-[2px] bg-lol-raised px-[3px] text-[9px] font-bold leading-[12px] text-lol-text-bright">
             {props.marker.events.length}
           </span>
         </Show>
-      </span>
+      </Dynamic>
     </HoverCard>
   );
 }
@@ -166,6 +194,14 @@ export default function EventTimeline(props: { gameId: number; durationS: number
       .catch(() => setEvents([]));
   });
   const markers = createMemo(() => buildMarkers(events()));
+  // With a recording or clips of the game, a marker opens the viewer on its moment
+  const counts = useMediaCounts();
+  const watchable = () => {
+    const found = counts().get(props.gameId);
+    return found !== undefined && (found.clips > 0 || found.hasRecording);
+  };
+  const watchHref = (marker: Marker) =>
+    watchable() ? `#${viewerPath(props.gameId, { gameMs: marker.timeMs })}` : undefined;
   const lengthMs = createMemo(() => {
     const last = events().reduce((max, e) => Math.max(max, e.gameTimeMs), 0);
     return Math.max(props.durationS * 1000, last, 1);
@@ -214,7 +250,12 @@ export default function EventTimeline(props: { gameId: number; durationS: number
                 class="absolute -translate-x-1/2"
                 style={{ left: at(row.marker.timeMs), top: row.offset }}
               >
-                <TimelineMarker marker={row.marker} events={events()} />
+                <TimelineMarker
+                  marker={row.marker}
+                  events={events()}
+                  href={watchHref(row.marker)}
+                  title={`Watch ${formatGameTime(row.marker.timeMs)}`}
+                />
               </span>
             )}
           </For>
@@ -224,7 +265,12 @@ export default function EventTimeline(props: { gameId: number; durationS: number
                 class="absolute -translate-x-1/2"
                 style={{ left: at(row.marker.timeMs), bottom: row.offset }}
               >
-                <TimelineMarker marker={row.marker} events={events()} />
+                <TimelineMarker
+                  marker={row.marker}
+                  events={events()}
+                  href={watchHref(row.marker)}
+                  title={`Watch ${formatGameTime(row.marker.timeMs)}`}
+                />
               </span>
             )}
           </For>

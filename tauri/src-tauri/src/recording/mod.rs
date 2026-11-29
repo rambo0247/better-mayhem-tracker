@@ -5,6 +5,7 @@ pub mod app;
 pub mod capture;
 pub mod events;
 pub mod finish;
+pub mod library;
 pub mod machine;
 #[cfg(target_os = "macos")]
 pub mod macos;

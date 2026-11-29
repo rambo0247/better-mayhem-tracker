@@ -27,6 +27,9 @@ void mock.module("../lib/api-shim", () => ({
   api: {
     platform: "darwin",
     onGamesUpdated: () => () => {},
+    // The match rows' camera buttons ask which games have media
+    onRecordingReady: () => () => {},
+    getMediaCounts: async () => [],
     getAllSummonerPuuids: async () => [],
     getChampionData: async () => ({}),
     getMatchFilterOptions: async () => ({}),

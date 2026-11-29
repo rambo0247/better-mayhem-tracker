@@ -49,6 +49,20 @@ export type ChampionEntry = { name: string, key: string, class?: string, };
 
 export type ChampionStats = { champion_id: number, games: number, wins: number, kills: number, deaths: number, assists: number, avg_kills: number, avg_deaths: number, avg_assists: number, avg_damage: number, avg_gold: number, avg_score: number | null, mvps: number, aces: number, double_kills: number, triple_kills: number, quadra_kills: number, penta_kills: number, };
 
+export type ClipInfo = { id: number, gameId: number, 
+/**
+ * The full recording it was cut from, while that is kept
+ */
+recordingId: number | null, 
+/**
+ * Its span on the game's video clock: a clip's own time 0 is `start_ms`
+ */
+startMs: number, endMs: number, 
+/**
+ * `auto`, `manual` or `reel`
+ */
+source: string, kind: string, title: string, favorite: boolean, hasThumbnail: boolean, sizeBytes: number, createdAt: number, videoOffsetMs: number, };
+
 export type CopyCardResult = { success: boolean, error?: string, };
 
 export type CreateBackupResult = { success: boolean, backup?: BackupInfo, error?: string, };
@@ -140,6 +154,8 @@ export type MatchSort = "date" | "kda" | "kills" | "duration" | "score" | "damag
 
 export type MatchSortDir = "asc" | "desc";
 
+export type MediaCount = { gameId: number, clips: number, hasRecording: boolean, };
+
 export type MicDevice = { id: string, name: string, isDefault: boolean, };
 
 export type MultikillType = "doubles" | "triples" | "quadras" | "pentas";
@@ -177,6 +193,14 @@ export type RecentFormGame = { win: number, game_id: number, };
 export type RecordBests = { kills: StatRecord | null, deaths: StatRecord | null, assists: StatRecord | null, kda: StatRecord | null, score: StatRecord | null, killingSpree: StatRecord | null, damage: StatRecord | null, damageTaken: StatRecord | null, healing: StatRecord | null, gold: StatRecord | null, fastestWin: StatRecord | null, longestGame: StatRecord | null, };
 
 export type RecordMatchRef = { game_id: number, game_creation: number, game_duration: number, queue_id: number, champion_id: number, win: number, kills: number, deaths: number, assists: number, };
+
+export type RecordedGame = { gameId: number, gameCreation: number | null, gameDuration: number | null, queueId: number | null, championId: number | null, win: boolean | null, kills: number | null, deaths: number | null, assists: number | null, recording: RecordingInfo | null, clips: Array<ClipInfo>, };
+
+export type RecordingInfo = { id: number, gameId: number, 
+/**
+ * `video_ms = game_time_ms + video_offset_ms`
+ */
+videoOffsetMs: number, durationMs: number, sizeBytes: number, width: number, height: number, fps: number, createdAt: number, };
 
 export type RecordingStatus = { "state": "off" } | { "state": "ready" } | { "state": "waiting", gameId: number, } | { "state": "recording", gameId: number, } | { "state": "saving", gameId: number, } | { "state": "notRecorded", gameId: number | null, reason: string, };
 
@@ -323,6 +347,15 @@ export const CHANNELS = {
   chooseRecordingFolder: "recording:choose-folder",
   openRecordingFolder: "recording:open-folder",
   getRecordingStatus: "recording:status",
+  getRecordedGames: "recording:games",
+  getGameMedia: "recording:game-media",
+  getMediaCounts: "recording:media-counts",
+  setClipFavorite: "recording:set-favorite",
+  renameClip: "recording:rename-clip",
+  deleteClip: "recording:delete-clip",
+  deleteRecording: "recording:delete-recording",
+  revealMedia: "recording:reveal",
+  saveClipThumbnail: "recording:save-thumbnail",
   minimizeWindow: "window:minimize",
   toggleMaximizeWindow: "window:toggle-maximize",
   closeWindow: "window:close",
@@ -487,6 +520,24 @@ export const createCommands = (call: Transport) => ({
     call<void>("recording:open-folder", {}, []).then(() => undefined),
   getRecordingStatus: (): Promise<RecordingStatus> =>
     call<RecordingStatus>("recording:status", {}, []),
+  getRecordedGames: (): Promise<Array<RecordedGame>> =>
+    call<Array<RecordedGame>>("recording:games", {}, []),
+  getGameMedia: (gameId: number): Promise<RecordedGame> =>
+    call<RecordedGame>("recording:game-media", { gameId }, [gameId]),
+  getMediaCounts: (): Promise<Array<MediaCount>> =>
+    call<Array<MediaCount>>("recording:media-counts", {}, []),
+  setClipFavorite: (clipId: number, favorite: boolean): Promise<void> =>
+    call<void>("recording:set-favorite", { clipId, favorite }, [clipId, favorite]).then(() => undefined),
+  renameClip: (clipId: number, title: string): Promise<void> =>
+    call<void>("recording:rename-clip", { clipId, title }, [clipId, title]).then(() => undefined),
+  deleteClip: (clipId: number): Promise<void> =>
+    call<void>("recording:delete-clip", { clipId }, [clipId]).then(() => undefined),
+  deleteRecording: (gameId: number): Promise<void> =>
+    call<void>("recording:delete-recording", { gameId }, [gameId]).then(() => undefined),
+  revealMedia: (kind: string, id: number): Promise<void> =>
+    call<void>("recording:reveal", { kind, id }, [kind, id]).then(() => undefined),
+  saveClipThumbnail: (clipId: number, jpegBase64: string): Promise<void> =>
+    call<void>("recording:save-thumbnail", { clipId, jpegBase64 }, [clipId, jpegBase64]).then(() => undefined),
   minimizeWindow: (): Promise<void> =>
     call<void>("window:minimize", {}, []).then(() => undefined),
   toggleMaximizeWindow: (): Promise<void> =>

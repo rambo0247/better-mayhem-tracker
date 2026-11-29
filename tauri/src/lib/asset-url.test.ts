@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as shared from "../shared/game-assets";
 import * as routed from "./asset-url";
-import { WEBVIEW2_BASE, forWebview, isWebView2 } from "./asset-url";
+import { WEBVIEW2_BASE, forWebview, isWebView2, mediaUrl } from "./asset-url";
 import * as constants from "./constants";
 
 const urls = [
@@ -39,6 +39,13 @@ describe("asset-url", () => {
     expect(constants.PROFILE_ICON_URL).toBe(routed.profileIconUrl);
     expect(constants.CHAMPION_SPLASH_URL).toBe(routed.championSplashUrl);
     expect(constants.GAME_ASSET_URL).toBe(routed.gameAssetUrl);
+  });
+
+  test("media URLs name the kind and the id, and WebView2 routes them like the art", () => {
+    expect(mediaUrl("clip", 12)).toBe("asset://media/clip/12");
+    expect(mediaUrl("recording", 3)).toBe("asset://media/recording/3");
+    expect(mediaUrl("thumb", 12)).toBe("asset://media/thumb/12");
+    expect(forWebview(mediaUrl("clip", 12), true)).toBe("http://asset.localhost/media/clip/12");
   });
 
   test("only WebView2 counts as Windows", () => {

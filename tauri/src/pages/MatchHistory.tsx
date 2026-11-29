@@ -75,6 +75,7 @@ import {
   type SessionGrouping,
 } from "../shared/session";
 import Kda from "../components/Kda";
+import MediaButton from "../components/MediaButton";
 import RiotId from "../components/RiotId";
 
 // An empty list means something different depending on whether we're still
@@ -1189,10 +1190,12 @@ function GameRow(props: {
   return (
     <div
       class={[
-        "@container overflow-hidden rounded-md border transition-colors",
+        "@container relative overflow-hidden rounded-md border transition-colors",
         props.expanded ? "border-lol-border bg-lol-card" : "border-lol-line bg-lol-card/80",
       ]}
     >
+      {/* Beside the row's button, not inside it, over the quiet space left of the chevron */}
+      <MediaButton gameId={props.match.game_id} class="absolute right-[2.6rem] top-1/2 z-10 mt-1" />
       <button
         onClick={() => props.onToggle()}
         onContextMenu={(e) => props.onContextMenu(e)}

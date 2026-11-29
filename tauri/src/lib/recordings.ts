@@ -1,0 +1,311 @@
+import type { ClipInfo, RecordedGame } from "../bindings";
+import type { Marker, MarkerKind, MarkerSide } from "./gameEvents";
+
+// The pure parts of the Recordings page and the viewer: which video a game
+// plays, where an event sits on it, and how the library is filtered.
+
+/** A click on a marker, or the next-event button, lands this far ahead of it. */
+export const SEEK_LEAD_MS = 3000;
+
+/**
+ * One video the player can have loaded. A game's video clock starts with its
+ * full recording: `video_ms = game_time_ms + videoOffsetMs`. A clip's own time
+ * 0 is its `startMs` on that clock, so `originMs` is 0 for a recording and
+ * `startMs` for a clip.
+ */
+export interface Playable {
+  kind: "recording" | "clip";
+  id: number;
+  videoOffsetMs: number;
+  originMs: number;
+  durationMs: number;
+}
+
+export const recordingSource = (recording: NonNullable<RecordedGame["recording"]>): Playable => ({
+  kind: "recording",
+  id: recording.id,
+  videoOffsetMs: recording.videoOffsetMs,
+  originMs: 0,
+  durationMs: recording.durationMs,
+});
+
+export const clipSource = (clip: ClipInfo): Playable => ({
+  kind: "clip",
+  id: clip.id,
+  videoOffsetMs: clip.videoOffsetMs,
+  originMs: clip.startMs,
+  durationMs: clip.endMs - clip.startMs,
+});
+
+/** Where a game event sits inside a video: 0 is the start of that video. */
+export const mediaTimeMs = (
+  gameTimeMs: number,
+  source: Pick<Playable, "videoOffsetMs" | "originMs">,
+): number => gameTimeMs + source.videoOffsetMs - source.originMs;
+
+/** The offset a game's video clock runs at, from its recording or else any clip. */
+export function videoOffsetOf(game: RecordedGame): number {
+  return game.recording?.videoOffsetMs ?? game.clips[0]?.videoOffsetMs ?? 0;
+}
+
+/** A moment on the game's video clock, from a game time. Never before the video starts. */
+export const videoMsAt = (game: RecordedGame, gameTimeMs: number, leadMs = 0): number =>
+  Math.max(0, gameTimeMs + videoOffsetOf(game) - leadMs);
+
+/**
+ * The viewer's route for a game, opened on a clip, a moment of the game's
+ * video clock (`t`), or a game time (`g`, which the viewer takes a few
+ * seconds ahead of, as a marker click does).
+ */
+export function viewerPath(
+  gameId: number,
+  open: { clipId?: number; videoMs?: number; gameMs?: number } = {},
+): string {
+  const query = new URLSearchParams();
+  if (open.clipId !== undefined) query.set("clip", String(open.clipId));
+  if (open.videoMs !== undefined) query.set("t", String(Math.round(open.videoMs)));
+  if (open.gameMs !== undefined) query.set("g", String(Math.round(open.gameMs)));
+  const search = query.toString();
+  return `/recordings/${gameId}${search ? `?${search}` : ""}`;
+}
+
+/** What a viewer link asks for: the reverse of {@link viewerPath}. Anything unreadable is dropped. */
+export function parseViewerQuery(query: Record<string, string | string[] | undefined>): {
+  clipId?: number;
+  videoMs?: number;
+  gameMs?: number;
+} {
+  const number = (value: string | string[] | undefined) => {
+    const text = Array.isArray(value) ? value[0] : value;
+    if (text === undefined || text.trim() === "") return undefined;
+    const n = Number(text);
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const out: { clipId?: number; videoMs?: number; gameMs?: number } = {};
+  const clipId = number(query.clip);
+  const videoMs = number(query.t);
+  const gameMs = number(query.g);
+  if (clipId !== undefined) out.clipId = clipId;
+  if (videoMs !== undefined) out.videoMs = Math.max(0, videoMs);
+  if (gameMs !== undefined) out.gameMs = gameMs;
+  return out;
+}
+
+// ---- What plays ----
+
+export interface PlaybackRequest {
+  /** The clip the link or the list picked */
+  clipId?: number | null;
+  /** A moment on the game's video clock */
+  videoMs?: number | null;
+}
+
+function nearestClip(clips: ClipInfo[], videoMs: number): ClipInfo | undefined {
+  const distance = (c: ClipInfo) =>
+    videoMs < c.startMs ? c.startMs - videoMs : Math.max(0, videoMs - c.endMs);
+  let best: ClipInfo | undefined;
+  for (const clip of clips) if (!best || distance(clip) < distance(best)) best = clip;
+  return best;
+}
+
+/**
+ * The video a game plays: its full recording while that is kept, else the
+ * picked clip, else the clip holding the requested moment, else the first one.
+ */
+export function pickSource(game: RecordedGame, request: PlaybackRequest = {}): Playable | null {
+  const picked = game.clips.find((c) => c.id === request.clipId);
+  if (game.recording && (!picked || picked.recordingId === game.recording.id)) {
+    return recordingSource(game.recording);
+  }
+  const clip =
+    picked ??
+    (request.videoMs != null ? nearestClip(game.clips, request.videoMs) : undefined) ??
+    game.clips[0];
+  return clip ? clipSource(clip) : null;
+}
+
+/**
+ * Where to start in `source`, in that video's own time: the requested moment,
+ * else the picked clip's start inside a recording, else the beginning.
+ */
+export function startMsIn(game: RecordedGame, source: Playable, request: PlaybackRequest): number {
+  const clamp = (ms: number) => Math.min(Math.max(0, ms), Math.max(0, source.durationMs));
+  if (request.videoMs != null) return clamp(request.videoMs - source.originMs);
+  const picked = game.clips.find((c) => c.id === request.clipId);
+  return source.kind === "recording" && picked ? clamp(picked.startMs) : 0;
+}
+
+// ---- Markers on the track ----
+
+export interface PlacedMarker {
+  marker: Marker;
+  /** In the playing video's own time */
+  mediaMs: number;
+}
+
+/** The markers that fall inside `source`, placed on its own time. */
+export function placeMarkers(markers: Marker[], source: Playable): PlacedMarker[] {
+  const placed: PlacedMarker[] = [];
+  for (const marker of markers) {
+    const mediaMs = mediaTimeMs(marker.timeMs, source);
+    if (mediaMs >= 0 && mediaMs <= source.durationMs) placed.push({ marker, mediaMs });
+  }
+  return placed.sort((a, b) => a.mediaMs - b.mediaMs);
+}
+
+export const MARKER_KINDS: MarkerKind[] = ["kill", "death", "bookmark", "ace"];
+export const MARKER_SIDES: MarkerSide[] = ["me", "ally", "enemy"];
+
+/** The kinds and sides the track shows. */
+export interface MarkerFilter {
+  kinds: ReadonlySet<MarkerKind>;
+  sides: ReadonlySet<MarkerSide>;
+}
+
+export const SHOW_ALL_MARKERS: MarkerFilter = {
+  kinds: new Set(MARKER_KINDS),
+  sides: new Set(MARKER_SIDES),
+};
+
+export const isFiltered = (filter: MarkerFilter): boolean =>
+  filter.kinds.size < MARKER_KINDS.length || filter.sides.size < MARKER_SIDES.length;
+
+export function filterMarkers<T extends { marker: Marker }>(
+  placed: T[],
+  filter: MarkerFilter,
+): T[] {
+  return placed.filter((p) => filter.kinds.has(p.marker.kind) && filter.sides.has(p.marker.side));
+}
+
+/** A marker click, or the event buttons, seek to a little before the moment. */
+export const seekPointMs = (mediaMs: number): number => Math.max(0, mediaMs - SEEK_LEAD_MS);
+
+/**
+ * Where the next (`1`) or previous (`-1`) event button goes from `currentMs`:
+ * the seek point of the nearest marker past it. Previous steps back over a
+ * point the playhead has barely left, so pressing it twice reaches the one
+ * before. `null` when there is none.
+ */
+export function adjacentSeekMs(
+  placed: PlacedMarker[],
+  currentMs: number,
+  direction: 1 | -1,
+): number | null {
+  const points = placed.map((p) => seekPointMs(p.mediaMs));
+  if (direction === 1) return points.find((ms) => ms > currentMs + 250) ?? null;
+  return points.findLast((ms) => ms < currentMs - 1000) ?? null;
+}
+
+/** The clips of a recording as spans of its track, in fractions of its length. */
+export function clipSpans(
+  clips: ClipInfo[],
+  recordingId: number,
+  durationMs: number,
+): { id: number; left: number; width: number }[] {
+  if (durationMs <= 0) return [];
+  return clips
+    .filter((c) => c.recordingId === recordingId)
+    .map((c) => {
+      const left = Math.min(1, Math.max(0, c.startMs / durationMs));
+      const right = Math.min(1, Math.max(0, c.endMs / durationMs));
+      return { id: c.id, left, width: Math.max(0, right - left) };
+    });
+}
+
+export const PLAYBACK_SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2];
+
+// ---- The library ----
+
+export interface RecordingFilters {
+  championId?: number;
+  /** A clip's `kind`: `tripleKill`, `ace`, `death`, `manual`, ... */
+  kind?: string;
+  favoritesOnly: boolean;
+  fullGameOnly: boolean;
+}
+
+export const NO_FILTERS: RecordingFilters = { favoritesOnly: false, fullGameOnly: false };
+
+export const activeFilters = (f: RecordingFilters): number =>
+  (f.championId !== undefined ? 1 : 0) +
+  (f.kind !== undefined ? 1 : 0) +
+  (f.favoritesOnly ? 1 : 0) +
+  (f.fullGameOnly ? 1 : 0);
+
+/** A game and the clips of it that pass the filters. */
+export interface GameGroup {
+  game: RecordedGame;
+  clips: ClipInfo[];
+}
+
+/**
+ * The library, grouped by game in the order given. A game with a full
+ * recording and no clips stays listed, until a filter asks for clips.
+ */
+export function groupGames(games: RecordedGame[], filters: RecordingFilters): GameGroup[] {
+  const asksForClips = filters.kind !== undefined || filters.favoritesOnly;
+  const out: GameGroup[] = [];
+  for (const game of games) {
+    if (filters.championId !== undefined && game.championId !== filters.championId) continue;
+    if (filters.fullGameOnly && !game.recording) continue;
+    const clips = game.clips.filter(
+      (c) =>
+        (filters.kind === undefined || c.kind === filters.kind) &&
+        (!filters.favoritesOnly || c.favorite),
+    );
+    if (asksForClips && clips.length === 0) continue;
+    out.push({ game, clips });
+  }
+  return out;
+}
+
+/** One tile of the flat view: a clip, or the full game of a game that has no clips. */
+export interface FlatItem {
+  game: RecordedGame;
+  clip: ClipInfo | null;
+}
+
+/** Every clip of the groups in one list, games in their order, each game's clips in play order. */
+export function flattenClips(groups: GameGroup[]): FlatItem[] {
+  return groups.flatMap(({ game, clips }): FlatItem[] =>
+    clips.length === 0
+      ? [{ game, clip: null }]
+      : [...clips].sort((a, b) => a.startMs - b.startMs).map((clip) => ({ game, clip })),
+  );
+}
+
+/** The champions the library holds games of, in the order they first appear. */
+export function championsIn(games: RecordedGame[]): number[] {
+  const seen = new Set<number>();
+  for (const game of games) if (game.championId != null) seen.add(game.championId);
+  return [...seen];
+}
+
+export const CLIP_KIND_LABELS: Record<string, string> = {
+  pentaKill: "Penta kill",
+  quadraKill: "Quadra kill",
+  tripleKill: "Triple kill",
+  doubleKill: "Double kill",
+  ace: "Ace",
+  killStreak: "Kill streak",
+  firstBlood: "First blood",
+  death: "Death",
+  bookmark: "Bookmark",
+  manual: "Clip",
+  reel: "Highlights",
+};
+
+/** The clip kinds the library holds, in the order the labels above list them. */
+export function kindsIn(games: RecordedGame[]): string[] {
+  const held = new Set(games.flatMap((g) => g.clips.map((c) => c.kind)));
+  const known = Object.keys(CLIP_KIND_LABELS).filter((k) => held.has(k));
+  return [...known, ...[...held].filter((k) => !(k in CLIP_KIND_LABELS)).sort()];
+}
+
+export const clipKindLabel = (kind: string): string => CLIP_KIND_LABELS[kind] ?? kind;
+
+/** Used storage as a share of the cap, held to 0..1. */
+export function storageShare(usedBytes: number, maxStorageGb: number): number {
+  const cap = maxStorageGb * 1e9;
+  return cap > 0 ? Math.min(1, Math.max(0, usedBytes / cap)) : 0;
+}

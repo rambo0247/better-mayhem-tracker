@@ -643,6 +643,9 @@ fn os_effects(app: &MockApp) -> Vec<Value> {
         Effect::OpenPath(path) => {
             serde_json::json!({ "api": "shell.openPath", "args": [path.to_string_lossy()] })
         }
+        Effect::Reveal(path) => {
+            serde_json::json!({ "api": "shell.showItemInFolder", "args": [path.to_string_lossy()] })
+        }
     }));
     recorded
 }

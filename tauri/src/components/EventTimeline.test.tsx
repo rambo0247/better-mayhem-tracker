@@ -42,3 +42,24 @@ test("a game with no event log draws nothing", async () => {
   await settle();
   expect(view.container.innerHTML).toBe("");
 });
+
+test("with a recording of the game, a marker links to the viewer at its moment", async () => {
+  fake.returns.set("getGameEvents", [kill(1, 300), kill(2, 301), kill(3, 900, foe, me)]);
+  fake.returns.set("getMediaCounts", [{ gameId: 42, clips: 1, hasRecording: true }]);
+  view = mount(() => <EventTimeline gameId={42} durationS={1200} />);
+  await settle();
+  const links = [...view.container.querySelectorAll("a")];
+  expect(links.map((a) => a.getAttribute("href"))).toEqual([
+    "#/recordings/42?g=300000",
+    "#/recordings/42?g=900000",
+  ]);
+});
+
+test("without media the markers are plain marks, not links", async () => {
+  fake.returns.set("getGameEvents", [kill(1, 300)]);
+  fake.returns.set("getMediaCounts", []);
+  view = mount(() => <EventTimeline gameId={42} durationS={1200} />);
+  await settle();
+  expect(view.container.querySelectorAll("a, button")).toHaveLength(0);
+  expect(view.container.querySelector("[data-testid=event-timeline] svg")).not.toBeNull();
+});

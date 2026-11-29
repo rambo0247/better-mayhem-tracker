@@ -35,6 +35,7 @@ import AugmentIcon from "./AugmentIcon";
 import MatchScoreboard from "./MatchScoreboard";
 import MultikillBadge from "./MultikillBadge";
 import Panel from "./Panel";
+import RecapClips from "./RecapClips";
 import { ScoreBadge } from "./ScoreCell";
 import WinRateBar from "./WinRateBar";
 import {
@@ -311,6 +312,8 @@ export default function GameRecap(props: {
           </For>
         </div>
       </Show>
+
+      <RecapClips gameId={detail().game.game_id} />
 
       <Show when={props.recap.placements.length > 0}>
         <Panel

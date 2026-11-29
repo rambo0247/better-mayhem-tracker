@@ -16,6 +16,8 @@ use crate::log;
 pub enum Effect {
     OpenExternal(String),
     OpenPath(PathBuf),
+    /// Shows a file selected in Finder or Explorer
+    Reveal(PathBuf),
 }
 
 /// Where OS shell requests go: the OS, or a list golden replay compares
@@ -44,6 +46,10 @@ impl Effects {
     /// `shell.openPath`.
     pub fn open_path(&self, path: &Path) {
         self.perform(Effect::OpenPath(path.to_path_buf()));
+    }
+
+    pub fn reveal(&self, path: &Path) {
+        self.perform(Effect::Reveal(path.to_path_buf()));
     }
 
     /// One of the OS's own settings panes, by a URL this app spells itself:
@@ -119,6 +125,7 @@ fn open_with_os(effect: &Effect) -> Result<(), String> {
     match effect {
         Effect::OpenExternal(url) => tauri_plugin_opener::open_url(url, None::<&str>),
         Effect::OpenPath(path) => tauri_plugin_opener::open_path(path, None::<&str>),
+        Effect::Reveal(path) => tauri_plugin_opener::reveal_item_in_dir(path),
     }
     .map_err(|err| err.to_string())
 }

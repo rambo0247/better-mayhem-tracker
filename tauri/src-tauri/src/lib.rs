@@ -370,6 +370,29 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol(
             assets::ASSET_SCHEME,
             |ctx, request, responder| {
+                // Recordings, clips and thumbnails, by id, with HTTP ranges
+                let uri = request.uri();
+                if let Some(media) = recording::library::Media::parse(uri.host(), uri.path()) {
+                    let app = ctx.app_handle().clone();
+                    let head = request.method() == tauri::http::Method::HEAD;
+                    let range = request
+                        .headers()
+                        .get("range")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let file = app
+                            .try_state::<db::Database>()
+                            .and_then(|db| db.with(|conn| media.file(conn)).ok().flatten());
+                        responder.respond(recording::library::answer(
+                            file.as_deref(),
+                            media.content_type(),
+                            head,
+                            range.as_deref(),
+                        ));
+                    });
+                    return;
+                }
                 let Some(assets) = ctx
                     .app_handle()
                     .try_state::<assets::GameAssets>()

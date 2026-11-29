@@ -25,6 +25,8 @@ export function createAppRouter(page: (name: string) => Component = pageFile) {
       children: [
         { path: "/", component: page("MatchHistory") },
         { path: "/live", component: page("LiveGame") },
+        { path: "/recordings", component: page("Recordings") },
+        { path: "/recordings/:gameId", component: page("RecordingViewer") },
         { path: "/champions", component: page("Champions") },
         { path: "/augments", component: page("Augments") },
         { path: "/friends", component: page("Friends") },

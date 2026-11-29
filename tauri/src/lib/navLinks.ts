@@ -13,6 +13,7 @@ import {
   AwardIcon,
   CalendarIcon,
 } from "../components/icons";
+import { VideoIcon } from "../components/recordingIcons";
 
 type IconComponent = Component<JSX.SvgSVGAttributes<SVGSVGElement>>;
 
@@ -24,6 +25,7 @@ export type NavLinkDef = { to: string; label: string; icon: IconComponent; group
 export const NAV_LINKS: NavLinkDef[] = [
   { to: "/", label: "Match History", icon: SwordsIcon, group: "Play" },
   { to: "/live", label: "Live Game", icon: RadioIcon, group: "Play" },
+  { to: "/recordings", label: "Recordings", icon: VideoIcon, group: "Play" },
   { to: "/champions", label: "Champions", icon: TrophyIcon, group: "Analyze" },
   { to: "/augments", label: "Augments", icon: CrosshairIcon, group: "Analyze" },
   { to: "/trends", label: "Trends", icon: TrendingUpIcon, group: "Analyze" },
