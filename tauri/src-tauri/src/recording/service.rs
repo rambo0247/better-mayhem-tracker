@@ -1025,8 +1025,13 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+        let recording = Instant::now();
         std::thread::sleep(Duration::from_millis(500));
-        service.game_polled(42, 30.0, Instant::now());
+        let polled = Instant::now();
+        service.game_polled(42, 30.0, polled);
+        // How far into the video the poll came, as the clock measured it: a
+        // busy machine oversleeps
+        let into_video = (polled - recording).as_millis() as i64;
         std::thread::sleep(Duration::from_millis(1800));
         service.client_status(LcuStatus::Connected);
         assert_eq!(saved.recv_timeout(Duration::from_secs(10)), Ok(42));
@@ -1049,8 +1054,13 @@ mod tests {
             })
             .unwrap();
         assert_eq!((stored_ms, fps), (duration as i64, 60));
-        // Read about 0.5 s into the video at game time 30 s
-        assert!((-29_700..=-29_300).contains(&offset), "{offset}");
+        // Read at game time 30 s, that far into the video: the video began
+        // a moment before its status said so
+        let expected = into_video - 30_000;
+        assert!(
+            (expected - 50..=expected + 300).contains(&offset),
+            "{offset} against {expected}"
+        );
         // The bookmark's clip: cut from the start (15 s before it is before
         // the video), linked to the kept full game
         let (kind, start, end, linked, clip_path): (String, i64, i64, bool, String) = env
