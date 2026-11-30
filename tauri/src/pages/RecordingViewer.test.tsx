@@ -56,6 +56,7 @@ const RECORDING = {
   height: 1080,
   fps: 60,
   createdAt: 1,
+  hasCover: true,
 };
 
 const game = (over: Partial<RecordedGame> = {}): RecordedGame => ({
@@ -152,4 +153,91 @@ test("a game with nothing to watch says so", async () => {
 test("the control bar leaves room for the Clip and Highlight buttons", async () => {
   await open("", game({ recording: RECORDING }));
   expect(view!.container.querySelector("[data-slot=tools]")).not.toBeNull();
+});
+
+test("Clip opens the editor on the 20 s from the playhead, and Create clip saves what it shows", async () => {
+  await open("", game({ recording: RECORDING }));
+  await loadVideo();
+  const button = (label: string) =>
+    [...view!.container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === label,
+    )!;
+  button("Clip").click();
+  await settle();
+  const editor = view!.container.querySelector("[data-clip-editor]")!;
+  expect(editor).not.toBeNull();
+  const field = (label: string) =>
+    editor.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+  expect(field("Clip start").value).toBe("0:00.0");
+  expect(field("Clip end").value).toBe("0:20.0");
+  // The playhead opened on the game's start: move the end by typing it
+  field("Clip end").value = "0:35.5";
+  field("Clip end").dispatchEvent(new FocusEvent("blur"));
+  await settle();
+  expect(editor.querySelector("[data-testid=clip-length]")!.textContent).toBe("0:35");
+  // A start that can't be read goes back to what it was
+  field("Clip start").value = "soon";
+  field("Clip start").dispatchEvent(new FocusEvent("blur"));
+  await settle();
+  expect(field("Clip start").value).toBe("0:00.0");
+
+  fake.returns.set("createClip", 77);
+  field("Clip title").value = "Flash in";
+  field("Clip title").dispatchEvent(new Event("input", { bubbles: true }));
+  await settle();
+  button("Create clip").click();
+  await settle();
+  const call = (method: string) => fake.calls.find((c) => c.method === method)?.args;
+  expect(call("createClip")).toEqual([42, 0, 35_500]);
+  expect(call("renameClip")).toEqual([77, "Flash in"]);
+  // Saved: the editor closes
+  expect(view!.container.querySelector("[data-clip-editor]")).toBeNull();
+});
+
+test("the editor names a new clip after what happens in it, zooms on scroll, and closes on another video", async () => {
+  await open("", game({ recording: RECORDING, clips: [clip(3, 400_000)] }));
+  await loadVideo();
+  const button = (label: string) =>
+    [...view!.container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === label,
+    )!;
+  button("Clip").click();
+  await settle();
+  const editor = () => view!.container.querySelector("[data-clip-editor]");
+  const field = (label: string) =>
+    editor()!.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+  // The kill at 1:40 of the game is 2:00 on the video clock
+  field("Clip end").value = "2:10";
+  field("Clip end").dispatchEvent(new FocusEvent("blur"));
+  await settle();
+  field("Clip start").value = "1:55";
+  field("Clip start").dispatchEvent(new FocusEvent("blur"));
+  await settle();
+  expect(field("Clip title").placeholder).toBe("Killed Champion 238");
+
+  // Scrolling over the filmstrip widens its window
+  const ticks = () =>
+    [...editor()!.querySelectorAll(".font-num.absolute")].map((t) => t.textContent).join(" ");
+  const before = ticks();
+  editor()!
+    .querySelector("[data-testid=filmstrip]")!
+    .dispatchEvent(new WheelEvent("wheel", { deltaY: 600, bubbles: true, cancelable: true }));
+  await settle();
+  expect(ticks()).not.toBe(before);
+
+  fake.returns.set("createClip", 77);
+  button("Create clip").click();
+  await settle();
+  expect(fake.calls.find((c) => c.method === "renameClip")?.args).toEqual([
+    77,
+    "Killed Champion 238",
+  ]);
+
+  // Open again, then pick a clip: the editor cuts from the full game only
+  button("Clip").click();
+  await settle();
+  expect(editor()).not.toBeNull();
+  listed(3).click();
+  await settle();
+  expect(editor()).toBeNull();
 });

@@ -7,6 +7,7 @@ import {
   flipQueue,
   importProgressLine,
   formatStorage,
+  parseBackupKeep,
   parseHiddenQueues,
   parseRecordingSettings,
   permissionView,
@@ -116,9 +117,9 @@ describe("recording settings", () => {
       deaths: false,
       bookmarks: true,
     });
-    expect([s.gameAudio.enabled, s.discordAudio.enabled, s.micAudio.enabled]).toEqual([
+    expect([s.desktopAudio.enabled, s.desktopDevice, s.micAudio.enabled]).toEqual([
       true,
-      false,
+      null,
       false,
     ]);
     expect([s.maxStorageGb, s.keepFullGamesDays, s.bookmarkHotkey, s.hotkey]).toEqual([
@@ -127,6 +128,8 @@ describe("recording settings", () => {
       false,
       "F9",
     ]);
+    // Over the limit, full games go before clips unless the user picks otherwise
+    expect(s.deleteFirst).toBe("fullGame");
   });
 
   test("every field of the type round-trips, so the defaults file holds them all", () => {
@@ -148,14 +151,15 @@ describe("recording settings", () => {
       secondsBefore: 10,
       secondsAfter: 8,
       quality: "nativeAt60",
-      gameAudio: { enabled: false, volume: 50 },
-      discordAudio: { enabled: true, volume: 150 },
+      desktopAudio: { enabled: false, volume: 50 },
+      desktopDevice: "speakers-1",
       micAudio: { enabled: true, volume: 80 },
       micDevice: "mic-1",
       bookmarkHotkey: true,
       hotkey: "F8",
       folder: "/videos",
       maxStorageGb: 50,
+      deleteFirst: "clip",
       keepFullGamesDays: 3,
     };
     expect(parseRecordingSettings(JSON.stringify(full))).toEqual(full);
@@ -167,7 +171,7 @@ describe("recording settings", () => {
         enabled: "yes",
         clipEvents: { deaths: true },
         secondsBefore: 600,
-        gameAudio: { volume: -5 },
+        desktopAudio: { volume: -5 },
         maxStorageGb: 0,
         extra: 1,
       }),
@@ -176,9 +180,19 @@ describe("recording settings", () => {
     expect(s.clipEvents.deaths).toBe(true);
     expect(s.clipEvents.tripleKill).toBe(true);
     expect(s.secondsBefore).toBe(60);
-    expect(s.gameAudio).toEqual({ enabled: true, volume: 0 });
+    expect(s.desktopAudio).toEqual({ enabled: true, volume: 0 });
     expect(s.maxStorageGb).toBe(1);
     expect("extra" in s).toBe(false);
+  });
+
+  test("game audio saved before desktop audio existed carries over", () => {
+    const old = { gameAudio: { enabled: false, volume: 40 }, discordAudio: { enabled: true } };
+    expect(parseRecordingSettings(JSON.stringify(old)).desktopAudio).toEqual({
+      enabled: false,
+      volume: 40,
+    });
+    const both = { ...old, desktopAudio: { enabled: true, volume: 90 } };
+    expect(parseRecordingSettings(JSON.stringify(both)).desktopAudio.volume).toBe(90);
   });
 
   test("garbage or an unknown quality is the defaults", () => {
@@ -210,4 +224,23 @@ describe("recording settings", () => {
     expect(lost.note).toContain("not recorded");
     expect(lost.restart).toBe(true);
   });
+
+  test("a grant not asked for yet is offered by a button that says what it's for", () => {
+    const fresh = permissionView("notDetermined", "Input Monitoring");
+    expect(fresh).toMatchObject({ ask: true, settings: false, tone: "warn" });
+    expect(fresh.note).toContain("fullscreen");
+    expect(permissionView("notDetermined", "Screen Recording").note).toContain("game window");
+    expect(permissionView("denied", "Microphone").ask).toBe(false);
+    expect(permissionView("lost", "Input Monitoring").note).toContain("bookmark key");
+    expect(permissionView("granted", "Input Monitoring")).toMatchObject({ ask: false, tone: "ok" });
+  });
+});
+
+test("how long backups are kept reads its setting, and anything else is 6 months", () => {
+  expect(parseBackupKeep("week")).toBe("week");
+  expect(parseBackupKeep("month")).toBe("month");
+  expect(parseBackupKeep("halfYear")).toBe("halfYear");
+  expect(parseBackupKeep(null)).toBe("halfYear");
+  expect(parseBackupKeep("forever")).toBe("halfYear");
+  expect(parseBackupKeep(7)).toBe("halfYear");
 });

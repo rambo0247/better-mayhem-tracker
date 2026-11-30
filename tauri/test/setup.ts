@@ -23,6 +23,8 @@ for (const key of [
   "PointerEvent",
   "FocusEvent",
   "MutationObserver",
+  "ResizeObserver",
+  "WheelEvent",
   "requestAnimationFrame",
   "cancelAnimationFrame",
   "getComputedStyle",

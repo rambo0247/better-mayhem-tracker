@@ -1,28 +1,20 @@
-//! What the recorder asks of Windows outside a capture: the window, the OS
-//! build, the microphone consent switches, the capture devices, and the
-//! process list Discord is found in.
+//! What the recorder asks of Windows outside a capture: the window, the
+//! microphone consent switches, and the audio devices.
 
 use ::windows::Graphics::Capture::GraphicsCaptureSession;
 use ::windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use ::windows::Win32::Foundation::{
-    CloseHandle, ERROR_SUCCESS, HANDLE, HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT,
-};
+use ::windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, POINT, RECT};
 use ::windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
 use ::windows::Win32::Graphics::Gdi::ClientToScreen;
 use ::windows::Win32::Media::Audio::{
-    DEVICE_STATE_ACTIVE, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eConsole,
+    DEVICE_STATE_ACTIVE, EDataFlow, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eConsole,
+    eRender,
 };
 use ::windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ};
-use ::windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
 use ::windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
-};
-use ::windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 use ::windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
@@ -35,11 +27,8 @@ use ::windows::core::{BOOL, HSTRING, PWSTR};
 
 use super::com::ensure_mta;
 use crate::recording::capture::{
-    Capabilities, CaptureError, MicDevice, PermissionState, WindowInfo,
+    AudioDevice, Capabilities, CaptureError, PermissionState, WindowInfo,
 };
-
-/// Process loopback, the per-app audio capture, arrived in Windows 10 2004.
-const PROCESS_LOOPBACK_BUILD: u32 = 19041;
 
 /// Runs `f` with this thread per-monitor DPI aware, so window and client
 /// rectangles come back in physical pixels whatever the process declared.
@@ -156,36 +145,20 @@ pub fn client_area_in_frame(hwnd: HWND) -> Option<(i32, i32, u32, u32)> {
     })
 }
 
-pub fn os_build() -> u32 {
-    use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
-    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
-    // SAFETY: RtlGetVersion fills the struct whose size it is told
-    unsafe {
-        let mut info: OSVERSIONINFOW = std::mem::zeroed();
-        info.dwOSVersionInfoSize = size_of::<OSVERSIONINFOW>() as u32;
-        if RtlGetVersion(&mut info) != 0 {
-            return 0;
-        }
-        info.dwBuildNumber
-    }
-}
-
 pub fn capabilities() -> Capabilities {
-    let build = os_build();
-    let app_audio = build >= PROCESS_LOOPBACK_BUILD;
     let supported = GraphicsCaptureSession::IsSupported().unwrap_or(false);
     Capabilities {
         screen: PermissionState::NotNeeded,
         microphone: microphone_state(),
-        app_audio,
-        app_audio_reason: (!app_audio).then(|| {
-            format!(
-                "Game and Discord audio need Windows 10 version 2004 or later (this is build {build})"
-            )
-        }),
+        // RegisterHotKey reaches past fullscreen games with no grant
+        keyboard: PermissionState::NotNeeded,
+        // Loopback of an output device works on every Windows recording supports
+        desktop_audio: true,
+        desktop_audio_reason: None,
         supported,
-        unsupported_reason: (!supported)
-            .then(|| "Window capture (Windows.Graphics.Capture) isn't available on this system".into()),
+        unsupported_reason: (!supported).then(|| {
+            "Window capture (Windows.Graphics.Capture) isn't available on this system".into()
+        }),
     }
 }
 
@@ -244,23 +217,29 @@ pub fn take_pwstr(text: PWSTR) -> String {
     copy
 }
 
-pub fn mic_devices() -> Vec<MicDevice> {
+pub fn mic_devices() -> Vec<AudioDevice> {
     ensure_mta();
-    list_mics().unwrap_or_default()
+    list_devices(eCapture).unwrap_or_default()
 }
 
-fn list_mics() -> ::windows::core::Result<Vec<MicDevice>> {
+/// Output devices, whose loopback is desktop audio.
+pub fn output_devices() -> Vec<AudioDevice> {
+    ensure_mta();
+    list_devices(eRender).unwrap_or_default()
+}
+
+fn list_devices(flow: EDataFlow) -> ::windows::core::Result<Vec<AudioDevice>> {
     // SAFETY: COM is initialized on this thread
     let enumerator: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
     // SAFETY: plain COM calls; each id string is freed after its copy
     unsafe {
         let default = enumerator
-            .GetDefaultAudioEndpoint(eCapture, eConsole)
+            .GetDefaultAudioEndpoint(flow, eConsole)
             .and_then(|device| device.GetId())
             .map(take_pwstr)
             .ok();
-        let devices = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
+        let devices = enumerator.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
         let mut mics = Vec::new();
         for index in 0..devices.GetCount()? {
             let device = devices.Item(index)?;
@@ -270,84 +249,13 @@ fn list_mics() -> ::windows::core::Result<Vec<MicDevice>> {
                 .and_then(|store| store.GetValue(&PKEY_Device_FriendlyName))
                 .map(|value| value.to_string())
                 .unwrap_or_else(|_| id.clone());
-            mics.push(MicDevice {
+            mics.push(AudioDevice {
                 is_default: default.as_deref() == Some(id.as_str()),
                 id,
                 name,
             });
         }
         Ok(mics)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProcessEntry {
-    pub pid: u32,
-    pub parent: u32,
-    pub exe: String,
-}
-
-pub fn processes() -> Vec<ProcessEntry> {
-    // SAFETY: the snapshot is closed below; each entry is a live local of the
-    // size it declares
-    unsafe {
-        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return Vec::new();
-        };
-        let mut entry = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut list = Vec::new();
-        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
-        while more {
-            let len = entry
-                .szExeFile
-                .iter()
-                .position(|c| *c == 0)
-                .unwrap_or(entry.szExeFile.len());
-            list.push(ProcessEntry {
-                pid: entry.th32ProcessID,
-                parent: entry.th32ParentProcessID,
-                exe: String::from_utf16_lossy(&entry.szExeFile[..len]),
-            });
-            more = Process32NextW(snapshot, &mut entry).is_ok();
-        }
-        let _ = CloseHandle(snapshot);
-        list
-    }
-}
-
-/// An open handle to a process, which also keeps its id from being reused.
-pub struct ProcessWatch(HANDLE);
-
-// SAFETY: a process handle is a kernel handle, usable from any thread
-unsafe impl Send for ProcessWatch {}
-
-impl ProcessWatch {
-    pub fn open(pid: u32) -> Option<Self> {
-        // SAFETY: plain call; the handle is closed on drop
-        unsafe {
-            OpenProcess(
-                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
-                false,
-                pid,
-            )
-        }
-        .ok()
-        .map(Self)
-    }
-
-    pub fn running(&self) -> bool {
-        // SAFETY: the handle is open
-        unsafe { WaitForSingleObject(self.0, 0) == WAIT_TIMEOUT }
-    }
-}
-
-impl Drop for ProcessWatch {
-    fn drop(&mut self) {
-        // SAFETY: closed once
-        let _ = unsafe { CloseHandle(self.0) };
     }
 }
 

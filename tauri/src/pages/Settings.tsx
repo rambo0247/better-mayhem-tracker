@@ -19,6 +19,7 @@ import {
   ExternalLinkIcon,
   GithubIcon,
 } from "../components/SettingsIcons";
+import { TrashIcon } from "../components/recordingIcons";
 import RecordingSection from "./RecordingSection";
 import {
   Row,
@@ -39,8 +40,11 @@ import { reportFirstContent } from "../lib/perf";
 import type { BackupInfo, ImportProgress } from "../lib/types";
 import { setRemembering } from "../lib/viewState";
 import {
+  BACKUP_KEEP_OPTIONS,
   backfillOutcome,
   backfillProgressLine,
+  parseBackupKeep,
+  type BackupKeep,
   flipQueue,
   importProgressLine,
   parseHiddenQueues,
@@ -54,11 +58,11 @@ const IS_MAC = api.platform === "darwin";
 // copy of itself to register or replace, and on macOS neither does an app run
 // straight from a disk image or Downloads
 const NOT_INSTALLED_NOTE = IS_MAC
-  ? " Only available once the app is in your Applications folder."
-  : " Only available in the packaged program.";
+  ? " Available once the app is in your Applications folder."
+  : " Available in the installed app.";
 
 // The same, short enough to sit beside the switch
-const NOT_INSTALLED_SHORT = IS_MAC ? "Needs the app in Applications" : "Packaged program only";
+const NOT_INSTALLED_SHORT = IS_MAC ? "Needs the app in Applications" : "Installed app only";
 
 const SESSION_GROUPING_OPTIONS: { value: SessionGrouping; label: string }[] = [
   { value: "day", label: "Day" },
@@ -133,8 +137,17 @@ export default function Settings() {
   const [backups, setBackups] = createSignal<BackupInfo[]>([]);
   const [backupStatus, setBackupStatus] = createSignal<string | null>(null);
   const [backupBusy, setBackupBusy] = createSignal(false);
-  // Restoring replaces the whole database, so the row asks a second time
-  const [confirmRestore, setConfirmRestore] = createSignal<string | null>(null);
+  const [backupKeep, setBackupKeep] = createSignal<BackupKeep>("halfYear");
+  // Restoring replaces the whole database and deleting can't be undone, so the
+  // row asks a second time
+  const [confirming, setConfirming] = createSignal<{
+    file: string;
+    action: "restore" | "delete";
+  } | null>(null);
+  const asking = (file: string, action: "restore" | "delete") => {
+    const c = confirming();
+    return c?.file === file && c.action === action;
+  };
 
   const refreshBackups = () => {
     void api.listBackups().then(setBackups);
@@ -153,6 +166,7 @@ export default function Settings() {
       api.getVersion(),
       api.getSetting("auto_update"),
       api.getSetting("show_release_notes"),
+      api.getSetting("backup_keep"),
     ]).then(
       ([
         startup,
@@ -166,6 +180,7 @@ export default function Settings() {
         v,
         update,
         notes,
+        keep,
       ]) => {
         setAutoStart(startup === "true");
         setPackaged(isPackaged);
@@ -175,6 +190,7 @@ export default function Settings() {
         setHiddenQueues(parseHiddenQueues(hidden));
         setHideRemakes(remakes === "true");
         setAutoBackup(backup !== "false");
+        setBackupKeep(parseBackupKeep(keep));
         setRememberFilters(remember === "true");
         setSessionGrouping(parseSessionGrouping(grouping));
         setVersion(v);
@@ -249,15 +265,38 @@ export default function Settings() {
     }
   };
 
+  const handleBackupKeepChange = async (next: BackupKeep) => {
+    setBackupKeep(next);
+    await api.setSetting("backup_keep", next);
+    // A shorter choice takes effect now rather than at the next backup
+    await api.pruneBackups();
+    refreshBackups();
+  };
+
+  const handleDeleteBackup = async (backup: BackupInfo) => {
+    setConfirming(null);
+    setBackupBusy(true);
+    setBackupStatus(null);
+    try {
+      await api.deleteBackup(backup.file);
+      setBackupStatus(`Deleted the copy from ${formatTaken(backup.created)}`);
+    } catch (err) {
+      setBackupStatus(`Error: ${errorMessage(err)}`);
+    } finally {
+      refreshBackups();
+      setBackupBusy(false);
+    }
+  };
+
   const handleRestore = async (file: string) => {
-    setConfirmRestore(null);
+    setConfirming(null);
     setBackupBusy(true);
     setBackupStatus(null);
     try {
       const result = await api.restoreBackup(file);
       setBackupStatus(
         result.success
-          ? `Restored ${result.games?.toLocaleString(LOCALE)} game(s) from ${file}`
+          ? `Restored ${result.games?.toLocaleString(LOCALE)} game(s)`
           : `Error: ${result.error ?? "restore failed"}`,
       );
       refreshBackups();
@@ -339,7 +378,7 @@ export default function Settings() {
     try {
       const result = await api.repairPuuids();
       setRepairStatus(
-        `Repaired ${result.repairedGames.toLocaleString(LOCALE)} game(s), found ${result.discoveredAccounts} account(s), rebuilt stats and scores for ${result.rebuiltGames.toLocaleString(LOCALE)} game(s)`,
+        `Done: fixed ${result.repairedGames.toLocaleString(LOCALE)} game(s), found ${result.discoveredAccounts} of your account(s), and recalculated ${result.rebuiltGames.toLocaleString(LOCALE)} game(s)`,
       );
       // A repair takes a snapshot on its way in
       refreshBackups();
@@ -356,7 +395,7 @@ export default function Settings() {
         <PageHeader
           kicker="App"
           title="Settings"
-          subtitle="How the tracker runs, what it shows, and where your match data lives"
+          subtitle="How the app runs, what it shows, and how your data is kept"
         />
 
         <SectionNav />
@@ -367,7 +406,7 @@ export default function Settings() {
               title={IS_MAC ? "Open at login" : "Start with Windows"}
               // WebKit shapes each text node on its own, which made this line wrap a word earlier
               // than Chromium, so the description is a single text node
-              description={`Open the program in the ${IS_MAC ? "menu bar" : "system tray"} when you sign in to ${IS_MAC ? "your Mac" : "Windows"}, so your games are recorded without having to remember to start it.${packaged() ? "" : NOT_INSTALLED_NOTE}`}
+              description={`Open the app in the ${IS_MAC ? "menu bar" : "system tray"} when you sign in to ${IS_MAC ? "your Mac" : "Windows"}, so it's always ready to track your games.${packaged() ? "" : NOT_INSTALLED_NOTE}`}
               control={
                 <Switch
                   label={IS_MAC ? "Open at login" : "Start with Windows"}
@@ -384,9 +423,8 @@ export default function Settings() {
               title={IS_MAC ? "Keep running in the menu bar on close" : "Minimize to tray on close"}
               description={
                 <>
-                  When enabled, the program can keep storing your games even when the window is
-                  closed. You can still close the program from the{" "}
-                  {IS_MAC ? "menu bar icon or with ⌘Q" : "system tray"}.
+                  Closing the window leaves the app running, so it keeps tracking your games. To
+                  quit, use the {IS_MAC ? "menu bar icon or ⌘Q" : "system tray icon"}.
                 </>
               }
               control={
@@ -401,7 +439,7 @@ export default function Settings() {
             />
             <Row
               title="Remember filters and sorting"
-              description="Reopen every page with the filters, search, and sort order you last used. When off, each page starts on its defaults again every time the program opens."
+              description="Open each page with the filters, search and sorting you used last. When off, pages start fresh each time the app opens."
               control={
                 <Switch
                   label="Remember filters and sorting"
@@ -417,7 +455,7 @@ export default function Settings() {
             />
             <Row
               title="Hide remakes"
-              description="Leave remade games out of the match history. They are still recorded, and were never counted toward your stats either way."
+              description="Leave remade games out of your match history. They never count toward your stats either way."
               control={
                 <Switch
                   label="Hide remakes"
@@ -428,7 +466,7 @@ export default function Settings() {
             />
             <Row
               title="Group match history by"
-              description="Break the match list into sessions, each under a heading with its own record and averages. Days start at 5am."
+              description="Split your match history into sessions, each with its own record and averages. A day starts at 5 AM."
               control={
                 <Select
                   class="w-[148px]"
@@ -444,7 +482,7 @@ export default function Settings() {
             <Show when={queues().length > 1}>
               <Row
                 title="Queues to include"
-                description="Stats and match history only count the queues switched on here. Games from the others are still recorded, and can be counted again by switching their queue back on."
+                description="Only games from the queues turned on here count in your stats and match history. Games from the others are still saved, so turning a queue back on brings them back."
               >
                 <div class="mt-3 divide-y divide-lol-line overflow-hidden rounded-lg border border-lol-line bg-black/15">
                   <For each={queues()}>
@@ -481,7 +519,7 @@ export default function Settings() {
           <Section id="sidebar">
             <Row
               title="Pages in the sidebar"
-              description="Switch off the pages you never visit. A hidden page keeps recording, and Match History always stays since it's where the app opens."
+              description="Hide the pages you don't use. Match History always stays, since the app opens on it."
             >
               <div class="mt-4 grid gap-2 sm:grid-cols-2">
                 <For each={NAV_LINKS}>
@@ -536,9 +574,9 @@ export default function Settings() {
               title="Install updates automatically"
               description={
                 <>
-                  Install new versions on their own: when the program starts, and while it sits in
-                  the tray or minimized. Never while you're using it, in champion select or in a
-                  game. When it's off, new versions show up in the sidebar to install yourself.
+                  Install new versions when the app starts or while it's in the background, never
+                  while you're using it, in champion select or in a game. When off, new versions
+                  show up in the sidebar for you to install.
                   {!packaged() && NOT_INSTALLED_NOTE}
                 </>
               }
@@ -556,7 +594,7 @@ export default function Settings() {
             />
             <Row
               title="Show what's new after updating"
-              description="Open the release notes for the versions you just got the first time the program starts on a new version."
+              description="Show what changed the first time the app opens after an update."
               control={
                 <Switch
                   label="Show what's new after updating"
@@ -569,8 +607,8 @@ export default function Settings() {
 
           <Section id="data">
             <Row
-              title="Backfill match history"
-              description="Pull your older Mayhem games from Riot and add any that aren't stored yet. This runs automatically the first time an account connects; use this to run it again, or to finish an import you cancelled."
+              title="Find older games"
+              description="Get your older Mayhem games from Riot and add any that are missing. This happens on its own the first time an account connects. Run it again to catch games the app missed, or to finish one you stopped."
               control={
                 <button
                   onClick={() => void handleBackfill()}
@@ -578,7 +616,7 @@ export default function Settings() {
                   class="btn w-[124px]"
                 >
                   <RefreshIcon class={backfilling() ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
-                  {backfilling() ? "Working..." : "Backfill"}
+                  {backfilling() ? "Working..." : "Find games"}
                 </button>
               }
             >
@@ -586,7 +624,7 @@ export default function Settings() {
             </Row>
             <Row
               title="Export data"
-              description="Save all match data to a JSON file for backup"
+              description="Save all your match data to a file, to keep or to move to another computer."
               control={
                 <button onClick={() => void handleExport()} class="btn w-[124px]">
                   <UploadIcon class="h-4 w-4" />
@@ -598,7 +636,7 @@ export default function Settings() {
             </Row>
             <Row
               title="Import data"
-              description="Load match data from a previously exported file"
+              description="Add the games from a file you exported. Games you already have are skipped."
               control={
                 <button
                   onClick={() => void handleImport()}
@@ -614,7 +652,7 @@ export default function Settings() {
             </Row>
             <Row
               title="Repair account data"
-              description="Re-detect which accounts are yours by analyzing game history, then rebuild stored stats, augments, and performance scores from the raw game data. Use this if games are attributed to the wrong account or scores look stale."
+              description="Use this if games show under the wrong account, or stats and scores look wrong. The app works out again which accounts are yours, then recalculates every game's stats and scores."
               control={
                 <button onClick={() => void handleRepair()} class="btn w-[124px]">
                   <WrenchIcon class="h-4 w-4" />
@@ -647,7 +685,7 @@ export default function Settings() {
           >
             <Row
               title="Automatic backups"
-              description="Keep a daily copy of your database on this computer, plus one before any import or repair. Older copies thin out to weekly and monthly. If the database ever goes missing or won't open, the newest working copy is restored on startup."
+              description="Save a copy of your match data once a day, and before any import, repair or restore. If your data is ever lost or damaged, the newest good copy is put back the next time the app opens."
               control={
                 <Switch
                   label="Automatic backups"
@@ -658,6 +696,19 @@ export default function Settings() {
             >
               <Status text={backupStatus()} running={backupBusy()} />
             </Row>
+            <Row
+              title="Keep copies for"
+              description="Your 5 newest copies are always kept. Past those, the app keeps one copy a week, then one a month, going back as far as you pick here. Anything older is deleted."
+              control={
+                <Select
+                  class="w-[148px]"
+                  aria-label="Keep copies for"
+                  value={backupKeep()}
+                  options={BACKUP_KEEP_OPTIONS}
+                  onChange={(next) => void handleBackupKeepChange(next)}
+                />
+              }
+            />
 
             <div>
               <div class="flex items-center gap-2 bg-black/15 px-5 py-2.5">
@@ -677,7 +728,7 @@ export default function Settings() {
                     <div
                       class={[
                         "flex min-h-[56px] items-center gap-4 border-t border-lol-line px-5 py-2.5 transition-colors",
-                        confirmRestore() === backup.file
+                        confirming()?.file === backup.file
                           ? "bg-lol-loss/[0.05]"
                           : "hover:bg-white/[0.02]",
                       ]}
@@ -708,33 +759,49 @@ export default function Settings() {
                         </p>
                       </div>
                       <Show
-                        when={confirmRestore() === backup.file}
+                        when={confirming()?.file === backup.file}
                         fallback={
-                          <button
-                            onClick={() => setConfirmRestore(backup.file)}
-                            disabled={backupBusy() || backup.games === null}
-                            class="btn btn-sm shrink-0"
-                          >
-                            Restore
-                          </button>
+                          <div class="flex shrink-0 items-center gap-1.5">
+                            <button
+                              onClick={() =>
+                                setConfirming({ file: backup.file, action: "restore" })
+                              }
+                              disabled={backupBusy() || backup.games === null}
+                              class="btn btn-sm"
+                            >
+                              Restore
+                            </button>
+                            <button
+                              onClick={() => setConfirming({ file: backup.file, action: "delete" })}
+                              disabled={backupBusy()}
+                              class="btn btn-sm btn-ghost"
+                              aria-label="Delete"
+                              title="Delete this copy"
+                            >
+                              <TrashIcon class="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         }
                       >
                         <div class="flex shrink-0 items-center gap-2">
                           <span class="mr-1 text-[13px] text-lol-text-bright">
-                            Replace current data?
+                            {asking(backup.file, "restore")
+                              ? "Replace your current data with this copy?"
+                              : "Delete this copy for good?"}
                           </span>
-                          <button
-                            onClick={() => setConfirmRestore(null)}
-                            class="btn btn-sm btn-ghost"
-                          >
+                          <button onClick={() => setConfirming(null)} class="btn btn-sm btn-ghost">
                             Cancel
                           </button>
                           <button
-                            onClick={() => void handleRestore(backup.file)}
+                            onClick={() =>
+                              void (asking(backup.file, "restore")
+                                ? handleRestore(backup.file)
+                                : handleDeleteBackup(backup))
+                            }
                             disabled={backupBusy()}
                             class="btn btn-sm btn-danger"
                           >
-                            Restore
+                            {asking(backup.file, "restore") ? "Restore" : "Delete"}
                           </button>
                         </div>
                       </Show>
@@ -748,7 +815,7 @@ export default function Settings() {
           <Section id="troubleshooting">
             <Row
               title="Log file"
-              description="A record of what the program does in the background, like connecting to the client and recording games. If something goes wrong, main.log is the file to attach to a bug report."
+              description="A record of what the app does in the background, like connecting to League and recording games. If something goes wrong, attach main.log when you report it."
               control={
                 <button onClick={() => void api.openLogsFolder()} class="btn w-[124px]">
                   <FolderOpenIcon class="h-4 w-4" />

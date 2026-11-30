@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::capture::{
-    ActiveCapture, AudioRequest, CaptureEvent, GAME_WINDOW_TITLE, MuxMessage, MuxSink,
+    ActiveCapture, AudioInput, AudioRequest, CaptureEvent, GAME_WINDOW_TITLE, MuxMessage, MuxSink,
     PermissionState, Recorder, StartRequest, VideoFormat, WindowInfo, output_size,
 };
 use super::finish::{self, Sidecar};
@@ -108,6 +108,7 @@ impl RecordingService {
             state: State::Idle,
             session: None,
             window: None,
+            client_gone: false,
             awaiting_game_id: false,
         };
         std::thread::Builder::new()
@@ -159,11 +160,20 @@ impl RecordingService {
     }
 }
 
-/// The game being captured.
+/// The game being captured. It outlives any one capture: when the game's
+/// window goes and comes back, a new capture writes into the same file on
+/// the same clock, so the video keeps lining up with the game.
 struct Session {
     game_id: i64,
     t0: Instant,
-    capture: Box<dyn ActiveCapture>,
+    /// None while the window is gone
+    capture: Option<Box<dyn ActiveCapture>>,
+    sink: MuxSink,
+    /// The mixer's inputs, handed to each capture in turn
+    inputs: Inputs,
+    size: (u32, u32),
+    /// Captures of this game that failed so far
+    failures: u32,
     pipeline: Option<AudioPipeline>,
     mux: JoinHandle<io::Result<Option<VideoFormat>>>,
     /// µs since `t0` of the first keyframe written: video time 0
@@ -177,6 +187,27 @@ struct Session {
 
 const NO_ORIGIN: i64 = i64::MIN;
 
+/// The smallest window worth recording, in pixels.
+const MIN_WINDOW_SIDE: u32 = 200;
+
+/// Captures of one game that may fail and be started again before it ends.
+const MAX_CAPTURE_FAILURES: u32 = 5;
+
+#[derive(Clone)]
+struct Inputs {
+    desktop: Option<(Option<String>, AudioInput)>,
+    mic: Option<(Option<String>, AudioInput)>,
+}
+
+impl Inputs {
+    fn request(&self) -> AudioRequest {
+        AudioRequest {
+            desktop: self.desktop.clone(),
+            mic: self.mic.clone(),
+        }
+    }
+}
+
 struct Worker {
     recorder: Arc<dyn Recorder>,
     env: Arc<dyn RecordingEnv>,
@@ -185,6 +216,8 @@ struct Worker {
     state: State,
     session: Option<Session>,
     window: Option<WindowInfo>,
+    /// The client's last word was that it went away
+    client_gone: bool,
     /// The client says a game is on but hasn't named it yet: the status can
     /// arrive before the gameflow session that carries the game's id
     awaiting_game_id: bool,
@@ -192,10 +225,19 @@ struct Worker {
 
 impl Worker {
     fn run(mut self, rx: Receiver<Message>) {
+        if self.env.settings().enabled {
+            let caps = self.recorder.capabilities();
+            log::info(format!(
+                "Recording is on: screen {:?}, microphone {:?}",
+                caps.screen, caps.microphone
+            ));
+        }
         self.recover();
         loop {
-            let waiting =
-                matches!(self.state, State::WaitingForWindow { .. }) || self.awaiting_game_id;
+            let waiting = matches!(
+                self.state,
+                State::WaitingForWindow { .. } | State::Paused { .. }
+            ) || self.awaiting_game_id;
             let message = if waiting {
                 match rx.recv_timeout(Duration::from_secs(1)) {
                     Ok(message) => Some(message),
@@ -229,6 +271,10 @@ impl Worker {
         if *current != status {
             *current = status.clone();
             drop(current);
+            if let RecordingStatus::NotRecorded { game_id, reason } = &status {
+                let game = game_id.map_or("A game".into(), |id| format!("Game {id}"));
+                log::info(format!("{game} is not being recorded: {reason}"));
+            }
             self.env.status_changed(&status);
         }
     }
@@ -245,6 +291,8 @@ impl Worker {
                 }
             }
             Some(Action::StartCapture { game_id }) => self.start_capture(game_id),
+            Some(Action::PauseCapture) => self.pause_capture(),
+            Some(Action::ResumeCapture) => self.resume_capture(),
             Some(Action::Finalize { game_id }) => self.finalize(game_id),
             None => {}
         }
@@ -280,6 +328,7 @@ impl Worker {
 
     fn client(&mut self, status: LcuStatus) {
         self.awaiting_game_id = false;
+        self.client_gone = status == LcuStatus::Disconnected;
         let input = match status {
             LcuStatus::Ingame => {
                 let game_id = self.env.live_game_id();
@@ -314,6 +363,10 @@ impl Worker {
 
     fn look_for_window(&mut self) {
         match self.recorder.find_window(GAME_WINDOW_TITLE) {
+            // League opens its window at 1x1 as the game loads; the game's
+            // size is fixed from the first window recorded, so wait for a real one
+            Ok(Some(window))
+                if window.width < MIN_WINDOW_SIDE || window.height < MIN_WINDOW_SIDE => {}
             Ok(Some(window)) => {
                 self.window = Some(window);
                 self.feed(Input::WindowFound);
@@ -350,10 +403,26 @@ impl Worker {
 
     fn capture_event(&mut self, event: CaptureEvent) {
         match event {
-            CaptureEvent::WindowClosed => self.feed(Input::WindowClosed),
+            CaptureEvent::WindowClosed => {
+                self.feed(Input::WindowClosed);
+                // With the client gone too, nothing will say the game ended
+                if self.client_gone {
+                    self.feed(Input::ClientGone);
+                }
+            }
             CaptureEvent::Failed(reason) => {
                 log::info(format!("Recording failed: {reason}"));
-                self.feed(Input::CaptureFailed);
+                // A stream the system stopped (a display mode change as the
+                // player tabs out) gets the window's next look, a few times
+                let retry = self.session.as_mut().is_some_and(|session| {
+                    session.failures += 1;
+                    session.failures <= MAX_CAPTURE_FAILURES
+                });
+                self.feed(if retry {
+                    Input::WindowClosed
+                } else {
+                    Input::CaptureFailed
+                });
             }
             CaptureEvent::SourceLost(source) => {
                 log::info(format!(
@@ -367,8 +436,13 @@ impl Worker {
         let Some(window) = self.window.take() else {
             return;
         };
+        let found = format!("window {} at {}x{}", window.id, window.width, window.height);
         match self.open_session(game_id, window) {
             Ok(session) => {
+                log::info(format!(
+                    "Recording game {game_id} from {found}, encoded at {}x{}",
+                    session.size.0, session.size.1
+                ));
                 self.session = Some(session);
                 self.set_status(RecordingStatus::Recording { game_id });
             }
@@ -408,13 +482,12 @@ impl Worker {
             source.enabled.then_some(source.volume as f32 / 100.0)
         };
         let caps = self.recorder.capabilities();
-        let app_audio = |source| if caps.app_audio { gain(source) } else { None };
-        let audio = AudioRequest {
-            game: app_audio(settings.game_audio).map(|g| mixer.input(g)),
-            discord: app_audio(settings.discord_audio).map(|g| mixer.input(g)),
+        let desktop = gain(settings.desktop_audio).filter(|_| caps.desktop_audio);
+        let inputs = Inputs {
+            desktop: desktop.map(|g| (settings.desktop_device.clone(), mixer.input(g))),
             mic: gain(settings.mic_audio).map(|g| (settings.mic_device.clone(), mixer.input(g))),
         };
-        let has_audio = audio.game.is_some() || audio.discord.is_some() || audio.mic.is_some();
+        let has_audio = inputs.desktop.is_some() || inputs.mic.is_some();
         let pipeline = if has_audio {
             let encoder = self.recorder.new_aac_encoder().map_err(|e| e.0)?;
             Some(AudioPipeline::start(mixer, encoder, sink.clone(), t0))
@@ -428,24 +501,14 @@ impl Worker {
                 .spawn(move || mux(rx, &partial, &origin, has_audio))
                 .map_err(|e| e.to_string())?
         };
-        let events = self.tx.clone();
-        let capture = self
-            .recorder
-            .start(StartRequest {
-                window,
-                quality: settings.quality,
-                t0,
-                sink,
-                audio,
-                on_event: Arc::new(move |event| {
-                    let _ = events.send(Message::Capture(event));
-                }),
-            })
-            .map_err(|e| e.0)?;
-        Ok(Session {
+        let mut session = Session {
             game_id,
             t0,
-            capture,
+            capture: None,
+            sink,
+            inputs,
+            size: (width, height),
+            failures: 0,
             pipeline,
             mux,
             origin_us,
@@ -453,7 +516,76 @@ impl Worker {
             partial,
             folder,
             sidecar,
-        })
+        };
+        match self.capture(&session, window) {
+            Ok(capture) => {
+                session.capture = Some(capture);
+                Ok(session)
+            }
+            Err(reason) => {
+                // Ends the mux thread and drops the empty file
+                self.close_session(session).ok();
+                Err(reason)
+            }
+        }
+    }
+
+    /// A capture of `window` into the session's file, on its clock and size.
+    fn capture(
+        &self,
+        session: &Session,
+        window: WindowInfo,
+    ) -> Result<Box<dyn ActiveCapture>, String> {
+        let events = self.tx.clone();
+        self.recorder
+            .start(StartRequest {
+                window,
+                quality: self.env.settings().quality,
+                size: session.size,
+                t0: session.t0,
+                sink: session.sink.clone(),
+                audio: session.inputs.request(),
+                on_event: Arc::new(move |event| {
+                    let _ = events.send(Message::Capture(event));
+                }),
+            })
+            .map_err(|e| e.0)
+    }
+
+    fn pause_capture(&mut self) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if let Some(mut capture) = session.capture.take()
+            && let Err(err) = capture.stop()
+        {
+            log::info(format!("Stopping the capture: {}", err.0));
+        }
+        log::info(format!(
+            "Capture of game {} stopped; recording goes on when its window is back",
+            session.game_id
+        ));
+    }
+
+    fn resume_capture(&mut self) {
+        let (Some(window), Some(session)) = (self.window.take(), self.session.as_ref()) else {
+            return;
+        };
+        let found = format!("window {} at {}x{}", window.id, window.width, window.height);
+        match self.capture(session, window) {
+            Ok(capture) => {
+                log::info(format!(
+                    "The game's window is back ({found}); recording goes on"
+                ));
+                if let Some(session) = self.session.as_mut() {
+                    session.capture = Some(capture);
+                }
+            }
+            Err(reason) => {
+                log::info(format!("Recording could not go on: {reason}"));
+                self.feed(Input::CaptureFailed);
+            }
+        }
     }
 
     fn finalize(&mut self, game_id: i64) {
@@ -479,15 +611,19 @@ impl Worker {
     }
 
     fn close_session(&self, mut session: Session) -> Result<(), String> {
-        if let Err(err) = session.capture.stop() {
+        if let Some(capture) = session.capture.as_mut()
+            && let Err(err) = capture.stop()
+        {
             log::info(format!("Stopping the capture: {}", err.0));
         }
         if let Some(mut pipeline) = session.pipeline.take() {
             pipeline.stop();
         }
-        // Every sender is gone once both are dropped, which ends the mux thread
+        // Every sender is gone once these are dropped, which ends the mux thread
         drop(session.capture);
         drop(session.pipeline);
+        drop(session.sink);
+        drop(session.inputs);
         let format = session
             .mux
             .join()
@@ -541,15 +677,8 @@ impl Worker {
             return;
         };
         let now = self.env.now_ms();
-        let result = db.with(|conn| {
-            retention::apply(
-                conn,
-                folder,
-                settings.keep_full_games_days,
-                settings.max_storage_bytes(),
-                now,
-            )
-        });
+        let result =
+            db.with(|conn| retention::apply(conn, folder, settings.retention_limits(), now));
         match result {
             Ok(gone) if !gone.is_empty() => {
                 log::info(format!(
@@ -619,6 +748,16 @@ fn mux(
             }
             continue;
         }
+        if let MuxMessage::VideoFormat(format) = &message
+            && video_format
+                .as_ref()
+                .is_some_and(|first| first.avcc != format.avcc)
+        {
+            log::warn(format!(
+                "recording: the video format changed mid-game ({}x{}); the file keeps its first",
+                format.width, format.height
+            ));
+        }
         push(writer.as_mut().expect("checked"), message, origin_us)?;
     }
     match writer {
@@ -634,7 +773,8 @@ fn push(writer: &mut FragmentWriter, message: MuxMessage, origin_us: &AtomicI64)
     match message {
         MuxMessage::Video(packet) => writer.push_video(packet)?,
         MuxMessage::Audio(packet) => writer.push_audio(packet)?,
-        // A size change the platform should have scaled away; the file keeps its first
+        // Each capture after a window comes back announces its format again;
+        // every capture encodes at the game's one size, so it matches
         MuxMessage::VideoFormat(_) | MuxMessage::AudioFormat(_) => {}
     }
     if origin_us.load(Ordering::SeqCst) == NO_ORIGIN
@@ -651,7 +791,7 @@ mod tests {
 
     use super::*;
     use crate::recording::capture::{
-        AacEncoder, AudioFormat, Capabilities, CaptureError, MicDevice, Packet,
+        AacEncoder, AudioDevice, AudioFormat, Capabilities, CaptureError, Packet,
     };
     use crate::recording::media;
     use crate::recording::settings::Keep;
@@ -661,9 +801,31 @@ mod tests {
 
     /// A window that turns up on the second look, and a capture that sends 30
     /// frames a second with a keyframe each second, plus a tone on game audio.
+    type OnEvent = Arc<dyn Fn(CaptureEvent) + Send + Sync>;
+
     struct FakeRecorder {
         screen: PermissionState,
         looks: AtomicUsize,
+        /// The window is gone from the list: closed, or not back yet
+        hidden: AtomicBool,
+        starts: AtomicUsize,
+        /// The latest capture's way to report, so a test can close its window
+        events: Mutex<Option<OnEvent>>,
+        /// Looks that see the window at 1x1 before its real size
+        tiny_looks: usize,
+    }
+
+    impl FakeRecorder {
+        fn new(screen: PermissionState, looks: usize) -> Self {
+            Self {
+                screen,
+                looks: AtomicUsize::new(looks),
+                hidden: AtomicBool::new(false),
+                starts: AtomicUsize::new(0),
+                events: Mutex::default(),
+                tiny_looks: 0,
+            }
+        }
     }
 
     struct FakeCapture {
@@ -703,14 +865,20 @@ mod tests {
         fn find_window(&self, title: &str) -> Result<Option<WindowInfo>, CaptureError> {
             assert_eq!(title, GAME_WINDOW_TITLE);
             let looks = self.looks.fetch_add(1, Ordering::SeqCst);
-            Ok((looks >= 1).then_some(WindowInfo {
+            let shown = looks >= 1 && !self.hidden.load(Ordering::SeqCst);
+            // The first looks after the window opens can see it at 1x1
+            let tiny = looks < 1 + self.tiny_looks;
+            Ok(shown.then_some(WindowInfo {
                 id: 1,
                 pid: 2,
-                width: 1280,
-                height: 720,
+                width: if tiny { 1 } else { 1280 },
+                height: if tiny { 1 } else { 720 },
             }))
         }
         fn start(&self, request: StartRequest) -> Result<Box<dyn ActiveCapture>, CaptureError> {
+            assert_eq!(request.size, (1280, 720));
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            *self.events.lock().unwrap() = Some(request.on_event.clone());
             let running = Arc::new(AtomicBool::new(true));
             let alive = running.clone();
             let thread = std::thread::spawn(move || {
@@ -723,7 +891,10 @@ mod tests {
                     height: 240,
                     avcc,
                 });
-                let mut frame = 0i64;
+                // On the session's clock: a capture that resumes picks up
+                // at the time it starts, with a keyframe as an encoder does
+                let mut frame = (request.t0.elapsed().as_micros() / 33_333) as i64;
+                let first = frame;
                 while alive.load(Ordering::SeqCst) {
                     let due = request.t0 + Duration::from_micros(frame as u64 * 33_333);
                     if let Some(wait) = due.checked_duration_since(Instant::now()) {
@@ -731,11 +902,11 @@ mod tests {
                     }
                     request.sink.video(Packet {
                         pts_us: frame * 33_333,
-                        keyframe: frame % 30 == 0,
+                        keyframe: frame == first || frame % 30 == 0,
                         data: vec![0, 0, 0, 2, 0x65, frame as u8],
                     });
-                    if let Some(game) = &request.audio.game {
-                        game.push(&[0.25; 1600]);
+                    if let Some((_, desktop)) = &request.audio.desktop {
+                        desktop.push(&[0.25; 1600]);
                     }
                     frame += 1;
                 }
@@ -752,8 +923,9 @@ mod tests {
             Capabilities {
                 screen: self.screen,
                 microphone: PermissionState::Granted,
-                app_audio: true,
-                app_audio_reason: None,
+                keyboard: PermissionState::NotNeeded,
+                desktop_audio: true,
+                desktop_audio_reason: None,
                 supported: true,
                 unsupported_reason: None,
             }
@@ -764,7 +936,7 @@ mod tests {
         fn request_microphone_permission(&self) -> PermissionState {
             PermissionState::Granted
         }
-        fn mic_devices(&self) -> Vec<MicDevice> {
+        fn mic_devices(&self) -> Vec<AudioDevice> {
             Vec::new()
         }
     }
@@ -829,10 +1001,7 @@ mod tests {
     #[test]
     fn a_game_is_captured_and_kept_as_a_seekable_file_with_its_clock_offset() {
         let (env, saved) = env("game");
-        let recorder = Arc::new(FakeRecorder {
-            screen: PermissionState::Granted,
-            looks: AtomicUsize::new(0),
-        });
+        let recorder = Arc::new(FakeRecorder::new(PermissionState::Granted, 0));
         // A bookmark a second after the poll below: inside the 2 s video
         env.db
             .with(|conn| {
@@ -922,16 +1091,95 @@ mod tests {
         std::fs::remove_dir_all(&env.dir).ok();
     }
 
+    /// League replaces its window as it goes fullscreen, and again each time
+    /// the player tabs out and back: one file covers the game, and the time
+    /// the window was gone stays in it, so events still line up.
+    #[test]
+    fn a_window_that_goes_and_comes_back_mid_game_stays_one_recording() {
+        let (env, saved) = env("window-back");
+        let recorder = Arc::new(FakeRecorder::new(PermissionState::Granted, 1));
+        let service = RecordingService::start(recorder.clone(), env.clone());
+        service.client_status(LcuStatus::Ingame);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while recorder.starts.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let started = Instant::now();
+        std::thread::sleep(Duration::from_millis(300));
+        service.game_polled(42, 30.0, Instant::now());
+        std::thread::sleep(Duration::from_millis(900));
+        recorder.hidden.store(true, Ordering::SeqCst);
+        let close = recorder.events.lock().unwrap().clone().unwrap();
+        close(CaptureEvent::WindowClosed);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(
+            recorder.starts.load(Ordering::SeqCst),
+            1,
+            "waits while gone"
+        );
+        assert_eq!(service.status(), RecordingStatus::Recording { game_id: 42 });
+        recorder.hidden.store(false, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while recorder.starts.load(Ordering::SeqCst) < 2 {
+            assert!(Instant::now() < deadline, "never resumed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(1000));
+        let wall = started.elapsed().as_millis() as u64;
+        service.client_status(LcuStatus::Connected);
+        assert_eq!(saved.recv_timeout(Duration::from_secs(10)), Ok(42));
+
+        let movie = media::read(&env.dir.join("recordings/games/42.mp4")).unwrap();
+        let duration = media::duration_ms(&movie);
+        // The gap is kept, not closed up: the file runs as long as the game did
+        assert!(
+            duration + 300 >= wall && duration <= wall + 300,
+            "{duration} ms of {wall} ms"
+        );
+        let (rows, offset): (i64, i64) = env
+            .db
+            .with(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*), MAX(video_offset_ms) FROM recordings WHERE game_id = 42",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+            })
+            .unwrap();
+        assert_eq!(rows, 1);
+        assert!((-29_800..=-29_500).contains(&offset), "{offset}");
+        std::fs::remove_dir_all(&env.dir).ok();
+    }
+
+    /// League's window is 1x1 for a moment as the game loads. Recording waits
+    /// for its real size, which the whole game is then encoded at.
+    #[test]
+    fn a_window_still_at_1x1_is_not_recorded_from() {
+        let (env, _saved) = env("tiny");
+        let recorder = Arc::new(FakeRecorder {
+            tiny_looks: 2,
+            ..FakeRecorder::new(PermissionState::Granted, 1)
+        });
+        let service = RecordingService::start(recorder.clone(), env.clone());
+        service.client_status(LcuStatus::Ingame);
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while recorder.starts.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The fake asserts every capture's size is the real window's
+        assert!(recorder.looks.load(Ordering::SeqCst) >= 3);
+        std::fs::remove_dir_all(&env.dir).ok();
+    }
+
     /// The client's status can say "in game" a moment before its session
     /// names the game; the recorder waits for the name instead of skipping.
     #[test]
     fn a_game_named_after_its_status_still_records() {
         let (env, _saved) = env("unnamed");
         env.unnamed_lookups.store(2, Ordering::SeqCst);
-        let recorder = Arc::new(FakeRecorder {
-            screen: PermissionState::Granted,
-            looks: AtomicUsize::new(1),
-        });
+        let recorder = Arc::new(FakeRecorder::new(PermissionState::Granted, 1));
         let service = RecordingService::start(recorder, env.clone());
         service.client_status(LcuStatus::Ingame);
         let deadline = Instant::now() + Duration::from_secs(6);
@@ -946,10 +1194,7 @@ mod tests {
         // Leaving the game before it's named records nothing
         let (left, _saved) = super::tests::env("unnamed-left");
         left.unnamed_lookups.store(usize::MAX, Ordering::SeqCst);
-        let recorder = Arc::new(FakeRecorder {
-            screen: PermissionState::Granted,
-            looks: AtomicUsize::new(1),
-        });
+        let recorder = Arc::new(FakeRecorder::new(PermissionState::Granted, 1));
         let quiet = RecordingService::start(recorder, left.clone());
         quiet.client_status(LcuStatus::Ingame);
         quiet.client_status(LcuStatus::Connected);
@@ -1007,10 +1252,7 @@ mod tests {
                 )
             })
             .unwrap();
-        let recorder = Arc::new(FakeRecorder {
-            screen: PermissionState::Granted,
-            looks: AtomicUsize::new(0),
-        });
+        let recorder = Arc::new(FakeRecorder::new(PermissionState::Granted, 0));
         let _service = RecordingService::start(recorder, env.clone());
         assert_eq!(saved.recv_timeout(Duration::from_secs(10)), Ok(42));
         assert!(!partial.exists());
@@ -1035,10 +1277,7 @@ mod tests {
     #[test]
     fn the_game_clock_runs_on_from_the_last_poll_and_goes_quiet_after_it() {
         let (env, _saved) = env("clock");
-        let recorder = Arc::new(FakeRecorder {
-            screen: PermissionState::Granted,
-            looks: AtomicUsize::new(0),
-        });
+        let recorder = Arc::new(FakeRecorder::new(PermissionState::Granted, 0));
         let service = RecordingService::start(recorder, env.clone());
         assert_eq!(service.game_clock(), None);
         service.game_polled(42, 100.0, Instant::now() - Duration::from_millis(1500));
@@ -1057,10 +1296,7 @@ mod tests {
     #[test]
     fn a_missing_screen_grant_skips_the_game_and_says_so() {
         let (env, saved) = env("lost");
-        let recorder = Arc::new(FakeRecorder {
-            screen: PermissionState::Denied,
-            looks: AtomicUsize::new(1),
-        });
+        let recorder = Arc::new(FakeRecorder::new(PermissionState::Denied, 1));
         let service = RecordingService::start(recorder, env.clone());
         service.client_status(LcuStatus::Ingame);
         std::thread::sleep(Duration::from_millis(1500));

@@ -87,7 +87,7 @@ export default function UpdateDialog(props: {
       <VersionJump from={props.update.current} to={props.update.latest} />
       <p class="mt-3 text-[14px] leading-[1.5] text-lol-text">
         {launchInstalling()
-          ? "The program restarts on its own when it's done."
+          ? "The app restarts on its own when it's done."
           : `Version ${props.update.latest} is ready to install.`}
         <Show when={releases().length > 1}>
           {" "}

@@ -28,6 +28,19 @@ export function parseHiddenQueues(raw: string | null | undefined): Set<number> {
   return new Set(raw ? raw.split(",").map(Number) : []);
 }
 
+/** How far back older backups are kept; the newest five always are. */
+export type BackupKeep = "week" | "month" | "halfYear";
+
+export const BACKUP_KEEP_OPTIONS: { value: BackupKeep; label: string }[] = [
+  { value: "week", label: "1 week" },
+  { value: "month", label: "1 month" },
+  { value: "halfYear", label: "6 months" },
+];
+
+export function parseBackupKeep(raw: unknown): BackupKeep {
+  return raw === "week" || raw === "month" ? raw : "halfYear";
+}
+
 export function importProgressLine(progress: ImportProgress, count: Count): string {
   return `Importing game ${count(progress.current)} of ${count(progress.total)}, ${count(progress.imported)} new so far`;
 }
@@ -63,6 +76,8 @@ export const RECORDING_SETTING = "recording";
 
 export type Quality = "p720At30" | "p1080At60" | "nativeAt60";
 export type Keep = "clips" | "fullGame" | "both";
+/** Over the storage limit, the kind that is deleted first */
+export type DeleteFirst = "fullGame" | "clip";
 export interface AudioSource {
   enabled: boolean;
   /** Percent, 0 to 200 */
@@ -87,14 +102,17 @@ export interface RecordingSettings {
   secondsBefore: number;
   secondsAfter: number;
   quality: Quality;
-  gameAudio: AudioSource;
-  discordAudio: AudioSource;
+  /** Everything the computer plays: the game, voice chat, music */
+  desktopAudio: AudioSource;
+  /** An output device id (Windows); null is the system default */
+  desktopDevice: string | null;
   micAudio: AudioSource;
   micDevice: string | null;
   bookmarkHotkey: boolean;
   hotkey: string;
   folder: string | null;
   maxStorageGb: number;
+  deleteFirst: DeleteFirst;
   keepFullGamesDays: number;
 }
 
@@ -102,6 +120,7 @@ export const RECORDING_DEFAULTS = recordingDefaults as RecordingSettings;
 
 const QUALITIES: readonly Quality[] = ["p720At30", "p1080At60", "nativeAt60"];
 const KEEPS: readonly Keep[] = ["clips", "fullGame", "both"];
+const DELETE_FIRSTS: readonly DeleteFirst[] = ["fullGame", "clip"];
 
 const kind = (value: unknown) =>
   value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
@@ -131,15 +150,22 @@ export function parseRecordingSettings(raw: unknown): RecordingSettings {
       stored = null;
     }
   }
+  // Before desktop audio, the game's own audio was the main source
+  if (stored && typeof stored === "object" && !("desktopAudio" in stored) && "gameAudio" in stored)
+    stored = { ...stored, desktopAudio: (stored as { gameAudio: unknown }).gameAudio };
   const s = overlay(RECORDING_DEFAULTS, stored) as RecordingSettings;
-  if (!QUALITIES.includes(s.quality) || !KEEPS.includes(s.keep)) return RECORDING_DEFAULTS;
+  if (
+    !QUALITIES.includes(s.quality) ||
+    !KEEPS.includes(s.keep) ||
+    !DELETE_FIRSTS.includes(s.deleteFirst)
+  )
+    return RECORDING_DEFAULTS;
   const volume = (a: AudioSource) => ({ ...a, volume: whole(a.volume, 0, 200) });
   return {
     ...s,
     secondsBefore: whole(s.secondsBefore, 0, 60),
     secondsAfter: whole(s.secondsAfter, 0, 60),
-    gameAudio: volume(s.gameAudio),
-    discordAudio: volume(s.discordAudio),
+    desktopAudio: volume(s.desktopAudio),
     micAudio: volume(s.micAudio),
     maxStorageGb: whole(s.maxStorageGb, 1, 100_000),
     keepFullGamesDays: whole(s.keepFullGamesDays, 0, 3650),
@@ -153,29 +179,50 @@ export function formatStorage(bytes: number): string {
 
 export type PermissionTone = "ok" | "warn" | "bad" | "muted";
 
+export type PermissionWhat = "Screen Recording" | "Microphone" | "Input Monitoring";
+
+/** What going without the grant costs, said where it was had and then lost. */
+const WITHOUT: Record<PermissionWhat, string> = {
+  "Screen Recording": "Games are not recorded until you allow it again.",
+  Microphone: "Your voice is left out of recordings until you allow it again.",
+  "Input Monitoring": "The bookmark key won't work in fullscreen games until you allow it again.",
+};
+
+/** What each grant is for, said before it is asked for. */
+const NEEDED_FOR: Record<PermissionWhat, string> = {
+  "Screen Recording": "The app needs it to record the League game window.",
+  Microphone: "The app needs it to put your voice in recordings.",
+  "Input Monitoring":
+    "macOS needs it for the bookmark key to work while League is fullscreen. Without it, the key works only when League is windowed.",
+};
+
 /** What a grant's state reads as in Settings, and which buttons it offers. */
 export function permissionView(
   state: PermissionState,
-  what: "Screen Recording" | "Microphone",
-): { label: string; tone: PermissionTone; note?: string; settings: boolean; restart: boolean } {
+  what: PermissionWhat,
+): {
+  label: string;
+  tone: PermissionTone;
+  note?: string;
+  /** Offers to ask now */
+  ask: boolean;
+  settings: boolean;
+  restart: boolean;
+} {
+  const none = { ask: false, settings: false, restart: false };
   switch (state) {
     case "granted":
-      return { label: "Allowed", tone: "ok", settings: false, restart: false };
+      return { label: "Allowed", tone: "ok", ...none };
     case "notNeeded":
-      return { label: "No permission needed", tone: "ok", settings: false, restart: false };
+      return { label: "No permission needed", tone: "ok", ...none };
     case "notDetermined":
-      return {
-        label: "Not asked yet",
-        tone: "muted",
-        note: `The app asks for ${what} when you turn this on.`,
-        settings: false,
-        restart: false,
-      };
+      return { label: "Not allowed yet", tone: "warn", note: NEEDED_FOR[what], ...none, ask: true };
     case "needsRestart":
       return {
         label: "Restart needed",
         tone: "warn",
         note: `If you allowed ${what} in System Settings, macOS applies it the next time the app starts.`,
+        ask: false,
         settings: true,
         restart: true,
       };
@@ -183,7 +230,9 @@ export function permissionView(
       return {
         label: "Permission lost",
         tone: "bad",
-        note: `An update replaced the app, and macOS dropped its ${what} permission. Games are not recorded until you allow it again.`,
+        note: `An update replaced the app, and macOS dropped its ${what} permission. ${WITHOUT[what]}`,
+        // Asking again works once macOS has forgotten the old grant
+        ask: true,
         settings: true,
         restart: true,
       };
@@ -192,10 +241,11 @@ export function permissionView(
         label: "Not allowed",
         tone: "bad",
         note: `Allow ${what} for Better Mayhem Tracker in System Settings.`,
+        ask: false,
         settings: true,
         restart: false,
       };
     case "unsupported":
-      return { label: "Not available", tone: "muted", settings: false, restart: false };
+      return { label: "Not available", tone: "muted", ...none };
   }
 }

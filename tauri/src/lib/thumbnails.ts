@@ -1,8 +1,11 @@
 import { api } from "./api-shim";
 import { mediaUrl } from "./asset-url";
+import { coverMs } from "./recordings";
+import { drawFrameAt } from "./videoFrames";
 
-// A clip's cover is drawn by the webview, which can decode the video: the
-// frame a second in, scaled down, saved back so the next launch just shows it.
+// Thumbnails are drawn by the webview, which can decode the video: a clip's
+// frame a second in, a full game's at its busiest fight, scaled down and saved
+// back so the next launch just shows them.
 
 export const THUMB_WIDTH = 320;
 const WAIT_MS = 15_000;
@@ -42,28 +45,51 @@ function once(target: HTMLVideoElement, event: string): Promise<void> {
   });
 }
 
-async function capture(clipId: number): Promise<boolean> {
+/** A frame of `src` at `atMs` (or a second in), scaled down, as a JPEG data URL. */
+async function frameAt(src: string, atMs: number | null): Promise<string | null> {
   const video = document.createElement("video");
   video.muted = true;
   video.preload = "auto";
   video.setAttribute("playsinline", "");
   try {
-    video.src = mediaUrl("clip", clipId);
+    video.src = src;
     await once(video, "loadeddata");
-    video.currentTime = Math.min(1, video.duration / 2 || 0);
-    await once(video, "seeked");
-    if (!video.videoWidth) return false;
+    const lengthMs = (video.duration || 0) * 1000;
+    if (!video.videoWidth) return null;
     const canvas = document.createElement("canvas");
     canvas.width = THUMB_WIDTH;
     canvas.height = Math.round((THUMB_WIDTH * video.videoHeight) / video.videoWidth);
-    canvas.getContext("2d")?.drawImage(video, 0, 0, canvas.width, canvas.height);
-    await api.saveClipThumbnail(clipId, canvas.toDataURL("image/jpeg", 0.8));
-    return true;
+    const ctx = canvas.getContext("2d");
+    const at = atMs === null ? Math.min(1000, lengthMs / 2) : Math.min(atMs, lengthMs);
+    const area = { x: 0, y: 0, w: canvas.width, h: canvas.height };
+    if (!ctx || !(await drawFrameAt(video, at, ctx, area, { timeoutMs: WAIT_MS }))) return null;
+    return canvas.toDataURL("image/jpeg", 0.8);
   } finally {
     video.removeAttribute("src");
     video.load();
   }
 }
 
+async function drawThumbnail(clipId: number): Promise<boolean> {
+  const jpeg = await frameAt(mediaUrl("clip", clipId), null);
+  if (!jpeg) return false;
+  await api.saveThumbnail("clip", clipId, jpeg);
+  return true;
+}
+
+// A full game's cover is a frame from its busiest fight
+async function drawCover(gameId: number): Promise<boolean> {
+  const [game, events] = await Promise.all([api.getGameMedia(gameId), api.getGameEvents(gameId)]);
+  const recording = game?.recording;
+  if (!game || !recording) return false;
+  const jpeg = await frameAt(mediaUrl("recording", recording.id), coverMs(game, events ?? []));
+  if (!jpeg) return false;
+  await api.saveThumbnail("recording", recording.id, jpeg);
+  return true;
+}
+
 /** Draws and saves a clip's thumbnail; true once it is stored. */
-export const ensureThumbnail = createSerialQueue(capture, false);
+export const ensureThumbnail = createSerialQueue(drawThumbnail, false);
+
+/** Draws and saves a game's full-recording cover, by game id; true once it is stored. */
+export const ensureCover = createSerialQueue(drawCover, false);

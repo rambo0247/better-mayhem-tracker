@@ -85,16 +85,36 @@ test("nothing recorded explains how to turn recording on, linking to its setting
   expect(view!.container.querySelector("a[href='#/settings?section=recording']")).not.toBeNull();
 });
 
-test("the grid view lists the clips alone, naming each one's game", async () => {
-  await open();
+test("the grid view lists the clips and full games alone, naming each one's game", async () => {
+  const recording = {
+    id: 9,
+    gameId: 12,
+    videoOffsetMs: 0,
+    durationMs: 1_100_000,
+    sizeBytes: 1,
+    width: 1920,
+    height: 1080,
+    fps: 60,
+    createdAt: 1,
+    hasCover: true,
+  };
+  await open([...LIBRARY, game(12, { recording })]);
   [...view!.container.querySelectorAll<HTMLElement>(".seg-item")]
     .find((b) => b.textContent === "Grid")!
     .click();
   await settle();
   expect(view!.container.querySelectorAll("[data-game-id]")).toHaveLength(0);
   expect(cards()).toHaveLength(3);
-  expect(cards()[0]!.textContent).toContain("Win");
-  expect(cards()[2]!.textContent).toContain("Loss");
+  // Over each picture, the champion played and the result
+  const badge = (card: Element) => card.querySelector("[data-game-badge]")!.textContent;
+  expect(badge(cards()[0]!)).toBe("WIN");
+  expect(badge(cards()[2]!)).toBe("LOSS");
+  const fullGame = view!.container.querySelector("a[href='#/recordings/12']")!.parentElement!;
+  expect(fullGame.textContent).toContain("Full game");
+  expect(badge(fullGame)).toBe("WIN");
+  // Under it only the date: the badge already shows the champion
+  expect(fullGame.textContent).toContain("2025");
+  expect(fullGame.textContent).not.toContain("Annie");
 });
 
 test("the favorites filter keeps the favorite clips and the games they are in", async () => {
@@ -144,7 +164,7 @@ test("favoriting, revealing and renaming go to the library", async () => {
   expect(fake.calls).toContainEqual({ method: "renameClip", args: [1, "My triple"] });
 });
 
-test("a game kept only as a full recording is listed with a way to watch it", async () => {
+test("a game's full recording is a card to click, with its cover and length", async () => {
   await open([
     game(12, {
       recording: {
@@ -157,11 +177,69 @@ test("a game kept only as a full recording is listed with a way to watch it", as
         height: 1080,
         fps: 60,
         createdAt: 1,
+        hasCover: true,
       },
     }),
   ]);
-  expect(text()).toContain("No clips, only the full game.");
-  expect(view!.container.querySelector("a[href='#/recordings/12']")!.textContent).toContain(
-    "18:20",
-  );
+  const card = view!.container.querySelector("a[href='#/recordings/12']")!;
+  expect(card.textContent).toContain("18:20");
+  expect(card.querySelector("img")!.getAttribute("src")).toContain("media/cover/9");
+  expect(card.parentElement!.textContent).toContain("Full game");
+  // The game's own header already names it, so the card doesn't
+  expect(card.parentElement!.querySelector("[data-game-badge]")).toBeNull();
+  // Each video opens from its picture, so there are no separate play buttons
+  expect(view!.container.querySelector("[aria-label='Play']")).toBeNull();
+});
+
+test("deleting a game removes its full game and its clips, or only the full game", async () => {
+  const recording = {
+    id: 7,
+    gameId: 10,
+    videoOffsetMs: 0,
+    durationMs: 600_000,
+    sizeBytes: 1,
+    width: 1920,
+    height: 1080,
+    fps: 60,
+    createdAt: 1,
+    hasCover: true,
+  };
+  const withBoth = [{ ...LIBRARY[0]!, recording }, LIBRARY[1]!];
+  const row = () => view!.container.querySelector<HTMLElement>('[data-game-id="10"]')!;
+  const choose = (label: string) =>
+    [...row().querySelectorAll("button")].find((b) => b.textContent === label)!.click();
+
+  await open(withBoth);
+  titled(row(), "Delete this game").click();
+  await settle();
+  expect(row().textContent).toContain("Delete the full game and 2 clips?");
+  choose("Delete");
+  await settle();
+  expect(fake.calls.filter((c) => c.method.startsWith("delete"))).toEqual([
+    { method: "deleteRecording", args: [10] },
+    { method: "deleteClip", args: [1] },
+    { method: "deleteClip", args: [2] },
+  ]);
+
+  view!.dispose();
+  fake.calls = [];
+  await open(withBoth);
+  titled(row(), "Delete this game").click();
+  await settle();
+  choose("Full game only");
+  await settle();
+  expect(fake.calls.filter((c) => c.method.startsWith("delete"))).toEqual([
+    { method: "deleteRecording", args: [10] },
+  ]);
+
+  // A game of clips alone deletes its clips, and there is no full game to keep them from
+  view!.dispose();
+  fake.calls = [];
+  await open();
+  titled(row(), "Delete this game").click();
+  await settle();
+  expect(row().textContent).toContain("Delete 2 clips?");
+  expect(
+    [...row().querySelectorAll("button")].some((b) => b.textContent === "Full game only"),
+  ).toBe(false);
 });

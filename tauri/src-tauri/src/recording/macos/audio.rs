@@ -21,7 +21,7 @@ use objc2_core_media::{
 use objc2_foundation::{NSDictionary, NSNumber, NSString};
 
 use crate::recording::capture::{
-    AudioInput, CHANNELS, CaptureError, CaptureEvent, MicDevice, SAMPLE_RATE,
+    AudioDevice, AudioInput, CHANNELS, CaptureError, CaptureEvent, SAMPLE_RATE,
 };
 
 /// Interleaves the first two channels of `buffers` into `out`, appending.
@@ -297,7 +297,7 @@ impl Drop for Mic {
 }
 
 /// Every audio capture device, the system default flagged.
-pub fn devices() -> Vec<MicDevice> {
+pub fn devices() -> Vec<AudioDevice> {
     let Ok(media) = audio_type() else {
         return Vec::new();
     };
@@ -315,7 +315,7 @@ pub fn devices() -> Vec<MicDevice> {
             let id = unsafe { device.uniqueID() }.to_string();
             let name = unsafe { device.localizedName() }.to_string();
             let is_default = default_id.as_deref() == Some(id.as_str());
-            MicDevice {
+            AudioDevice {
                 id,
                 name,
                 is_default,

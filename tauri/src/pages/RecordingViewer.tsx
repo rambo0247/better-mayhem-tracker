@@ -4,7 +4,7 @@ import type { GameEvent, RecordedGame } from "../bindings";
 import { api } from "../lib/api-shim";
 import { useChampionData, getChampionName } from "../hooks/useChampions";
 import { formatDateTime, formatDuration } from "../lib/format";
-import { formatGameTime } from "../lib/gameEvents";
+import { clipTitleFor, formatGameTime } from "../lib/gameEvents";
 import {
   SEEK_LEAD_MS,
   clipKindLabel,
@@ -14,13 +14,14 @@ import {
   videoMsAt,
   type PlaybackRequest,
   clipSpan,
+  videoOffsetOf,
 } from "../lib/recordings";
 import ChampionIcon from "../components/ChampionIcon";
-import ClipThumb, { ClipOverlay } from "../components/ClipThumb";
+import ClipThumb, { ClipOverlay, CoverThumb } from "../components/ClipThumb";
 import Kda from "../components/Kda";
 import { queueLabel } from "../components/QueueSelect";
 import RecordingPlayer from "../components/RecordingPlayer";
-import { ChevronLeftIcon } from "../components/icons";
+import type { ClipRange } from "../lib/clipEditor";
 import { FilmIcon, ScissorsIcon } from "../components/recordingIcons";
 
 const sourceKey = (source: { kind: string; id: number } | null) =>
@@ -99,7 +100,6 @@ export default function RecordingViewer() {
     const s = source();
     return g && s ? startMsIn(g, s, request()!) : 0;
   });
-  const hasFullGame = () => game()?.recording != null;
   // The clip the list marks: the one picked, none while the whole game plays from its start
   const selectedClipId = () => request()?.clipId;
 
@@ -110,13 +110,15 @@ export default function RecordingViewer() {
     const nextSource = pickSource(g, next);
     // Staying in the same video, the player only has to move
     const sameVideo = sourceKey(nextSource) === sourceKey(source());
+    // The editor cuts from the full game, so it closes on another video
+    if (!sameVideo) setEditing(false);
     setRequest(next);
     if (sameVideo && nextSource) setSeek({ ms: startMsIn(g, nextSource, next) });
   };
 
-  // Clip: the first press marks where the clip starts, the second cuts it
-  // from there to the playhead. Highlight joins every clip into one reel.
-  const [marking, setMarking] = createSignal<number | null>(null);
+  // Clip opens the editor under the player; Create clip cuts its selection.
+  // Highlight joins every clip into one reel.
+  const [editing, setEditing] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [toolNote, setToolNote] = createSignal<string | null>(null);
 
@@ -132,22 +134,27 @@ export default function RecordingViewer() {
     }
   };
 
-  const clipButton = (now: () => number) => {
-    const marked = marking();
-    if (marked === null) {
-      setMarking(now());
-      setToolNote("Seek to the end, then Save clip");
-      return;
-    }
-    const span = clipSpan(marked, now());
+  // A new clip is named after what happens in it, on the game's clock
+  const clipTitle = (range: ClipRange) => {
+    const g = game();
+    const offset = g ? videoOffsetOf(g) : 0;
+    return clipTitleFor(events(), range.startMs - offset, range.endMs - offset, (id) =>
+      getChampionName(champData(), id),
+    );
+  };
+
+  const createClip = (range: ClipRange, title: string) => {
+    const span = clipSpan(range.startMs, range.endMs);
     if (!span) {
       setToolNote("A clip needs at least a second");
       return;
     }
     const id = gameId();
     void run(async () => {
-      await api.createClip(id, span.startMs, span.endMs);
-      setMarking(null);
+      const clipId = await api.createClip(id, span.startMs, span.endMs);
+      await api.renameClip(clipId, title);
+      setEditing(false);
+      await load(id);
       setToolNote("Clip saved");
     });
   };
@@ -162,7 +169,7 @@ export default function RecordingViewer() {
     });
   };
 
-  const tools = (now: () => number) => (
+  const tools = () => (
     <>
       <Show when={toolNote()}>
         <span class="mr-2 max-w-[18rem] truncate text-[12px] text-lol-text" role="status">
@@ -170,28 +177,17 @@ export default function RecordingViewer() {
         </span>
       </Show>
       <Show when={source()?.kind === "recording"}>
-        <Show when={marking() !== null}>
-          <button
-            class="btn btn-sm"
-            disabled={busy()}
-            onClick={() => {
-              setMarking(null);
-              setToolNote(null);
-            }}
-          >
-            Cancel
-          </button>
-        </Show>
         <button
-          class={["btn btn-sm", marking() !== null && "btn-active"]}
+          class={["btn btn-sm", editing() && "btn-active"]}
           disabled={busy()}
           title="Cut a clip from the full game"
-          onClick={() => clipButton(now)}
+          onClick={() => {
+            setToolNote(null);
+            setEditing(!editing());
+          }}
         >
           <ScissorsIcon class="h-4 w-4" />
-          {marking() === null
-            ? "Clip"
-            : `Save clip · ${formatGameTime(Math.abs(now() - marking()!))}`}
+          Clip
         </button>
       </Show>
       <Show when={(game()?.clips.filter((c) => c.source !== "reel").length ?? 0) > 0}>
@@ -215,10 +211,6 @@ export default function RecordingViewer() {
 
   const header = (g: RecordedGame) => (
     <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-      <a href="#/recordings" class="btn btn-sm" title="Back to recordings">
-        <ChevronLeftIcon class="h-3.5 w-3.5" />
-        Recordings
-      </a>
       <Show when={g.championId}>{(id) => <ChampionIcon championId={id()} size={40} />}</Show>
       <div class="min-w-0">
         <div class="flex flex-wrap items-center gap-x-2.5">
@@ -259,7 +251,12 @@ export default function RecordingViewer() {
   );
 
   return (
-    <div class="max-w-[1320px] space-y-4 pt-4">
+    // As wide as the window allows while the whole video still fits its
+    // height, the same size with the clip editor open under it
+    <div
+      class="space-y-4 pt-4"
+      style={{ "max-width": "max(1000px, calc((100vh - 20rem) * 16 / 9 + 21rem))" }}
+    >
       <Show
         when={loaded()}
         fallback={<div class="label mt-20 text-center text-[12px]">Loading…</div>}
@@ -271,7 +268,7 @@ export default function RecordingViewer() {
               <Show when={source()} fallback={<NothingToWatch />}>
                 {(playable) => (
                   <div class="@container">
-                    <div class="grid gap-4 @4xl:grid-cols-[minmax(0,1fr)_17rem]">
+                    <div class="grid items-start gap-4 @4xl:grid-cols-[minmax(0,1fr)_19rem]">
                       <div class="min-w-0 overflow-hidden rounded-lg border border-lol-border">
                         <RecordingPlayer
                           source={playable()}
@@ -280,7 +277,11 @@ export default function RecordingViewer() {
                           startMs={startMs()}
                           seek={seek()}
                           tools={tools}
-                          marking={marking()}
+                          editing={editing()}
+                          onCreateClip={createClip}
+                          clipTitle={clipTitle}
+                          onCancelEdit={() => setEditing(false)}
+                          editBusy={busy()}
                         />
                       </div>
 
@@ -293,29 +294,36 @@ export default function RecordingViewer() {
                           class="min-h-0 flex-1 space-y-1 overflow-y-auto p-2"
                           data-testid="clip-list"
                         >
-                          <Show when={hasFullGame()}>
-                            <button
-                              onClick={() => select(undefined)}
-                              aria-pressed={selectedClipId() === undefined ? "true" : "false"}
-                              class={[
-                                "group flex w-full items-center gap-3 rounded-md p-1.5 text-left transition-colors hover:bg-white/[0.05]",
-                                selectedClipId() === undefined
-                                  ? "bg-lol-gold/10 ring-1 ring-lol-gold/40"
-                                  : "",
-                              ]}
-                            >
-                              <span class="flex aspect-video w-24 shrink-0 items-center justify-center rounded-md bg-black/40 text-lol-text/50">
-                                <FilmIcon class="h-5 w-5" />
-                              </span>
-                              <span class="min-w-0">
-                                <span class="block truncate text-[14px] font-medium text-lol-text-bright">
-                                  Full game
+                          <Show when={g().recording}>
+                            {(recording) => (
+                              <button
+                                onClick={() => select(undefined)}
+                                aria-pressed={selectedClipId() === undefined ? "true" : "false"}
+                                class={[
+                                  "group flex w-full items-center gap-3 rounded-md p-1.5 text-left transition-colors hover:bg-white/[0.05]",
+                                  selectedClipId() === undefined
+                                    ? "bg-lol-gold/10 ring-1 ring-lol-gold/40"
+                                    : "",
+                                ]}
+                              >
+                                <CoverThumb
+                                  recording={recording()}
+                                  class="w-24 shrink-0 rounded-md"
+                                >
+                                  <span class="font-num absolute bottom-1 right-1 rounded-[3px] bg-black/75 px-1 text-[11px] font-semibold leading-4 text-lol-text-bright">
+                                    {formatGameTime(recording().durationMs)}
+                                  </span>
+                                </CoverThumb>
+                                <span class="min-w-0">
+                                  <span class="label block truncate text-[11px] text-lol-gold">
+                                    Recording
+                                  </span>
+                                  <span class="block truncate text-[14px] font-medium text-lol-text-bright">
+                                    Full game
+                                  </span>
                                 </span>
-                                <span class="font-num text-[12px] text-lol-text">
-                                  {formatGameTime(g().recording!.durationMs)}
-                                </span>
-                              </span>
-                            </button>
+                              </button>
+                            )}
                           </Show>
                           <For each={g().clips} keyed={(clip) => clip.id}>
                             {(clip) => (

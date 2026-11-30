@@ -89,6 +89,59 @@ export function formatGameTime(ms: number): string {
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
 
+/** What a run of kills is called, by its streak. */
+export const STREAK_NAMES: Record<number, string> = {
+  2: "Double kill",
+  3: "Triple kill",
+  4: "Quadra kill",
+  5: "Penta kill",
+};
+
+/** A fight this big is a teamfight, whoever got the kills. */
+const TEAMFIGHT_KILLS = 4;
+
+/**
+ * A name for a clip of `fromMs`..`toMs` (game time) from what happens in it:
+ * your best multikill, your team's ace, your kills, a teamfight, your death,
+ * any fight, a bookmark.
+ */
+export function clipTitleFor(
+  events: GameEvent[],
+  fromMs: number,
+  toMs: number,
+  championName: (id: number) => string,
+): string {
+  const inside = events.filter((e) => e.gameTimeMs >= fromMs && e.gameTimeMs <= toMs);
+  const named = (actor: EventActor | null) =>
+    actor?.championId ? championName(actor.championId) : "";
+
+  const streak = Math.max(
+    0,
+    ...inside
+      .filter((e) => e.kind === "Multikill" && e.killer?.side === "me")
+      .map((e) => Number(e.detail.KillStreak) || 0),
+  );
+  if (streak >= 2) return STREAK_NAMES[Math.min(streak, 5)]!;
+  if (inside.some((e) => e.kind === "Ace" && markerOf(e)?.side !== "enemy")) return "Ace";
+
+  const kills = inside.filter((e) => e.kind === "ChampionKill");
+  const mine = kills.filter((e) => e.killer?.side === "me");
+  if (mine.length > 1) return `${mine.length} kills`;
+  if (mine.length === 1) {
+    const victim = named(mine[0]!.victim);
+    return victim ? `Killed ${victim}` : "Kill";
+  }
+  if (kills.length >= TEAMFIGHT_KILLS) return "Teamfight";
+  const death = kills.find((e) => e.victim?.side === "me");
+  if (death) {
+    const killer = named(death.killer);
+    return killer ? `Killed by ${killer}` : "Death";
+  }
+  if (kills.length > 0) return "Fight";
+  if (inside.some((e) => e.kind === "Bookmark")) return "Bookmark";
+  return "Untitled clip";
+}
+
 /** The longest multikill a run of kills holds, from the feed's streak on its Multikill events. */
 export function largestStreak(marker: Marker, all: GameEvent[]): number {
   if (marker.kind !== "kill") return 0;
@@ -102,20 +155,4 @@ export function largestStreak(marker: Marker, all: GameEvent[]): number {
     if (streak > best) best = streak;
   }
   return best;
-}
-
-/**
- * A lane (0 or 1) per marker so neighbours don't cover each other: a marker
- * whose time is within `minGapMs` of the last one in lane 0 takes lane 1,
- * unless lane 1 is crowded too, when it goes back to lane 0. `markers` is in
- * time order, as {@link buildMarkers} returns them.
- */
-export function assignLanes(markers: Marker[], minGapMs: number): number[] {
-  const last = [-Infinity, -Infinity];
-  return markers.map((marker) => {
-    const lane =
-      marker.timeMs - last[0]! >= minGapMs || marker.timeMs - last[1]! < minGapMs ? 0 : 1;
-    last[lane] = marker.timeMs;
-    return lane;
-  });
 }

@@ -97,7 +97,7 @@ describe("UpdateDialog", () => {
   test("launch install: starts out downloading with its own wording", () => {
     mount(base, true);
     expect(host.textContent).toContain("Updating");
-    expect(host.textContent).toContain("The program restarts on its own when it's done.");
+    expect(host.textContent).toContain("The app restarts on its own when it's done.");
     expect(host.textContent).toContain("Downloading");
   });
 

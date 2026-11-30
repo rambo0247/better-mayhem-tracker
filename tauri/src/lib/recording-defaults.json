@@ -16,13 +16,14 @@
   "secondsBefore": 15,
   "secondsAfter": 5,
   "quality": "p1080At60",
-  "gameAudio": { "enabled": true, "volume": 100 },
-  "discordAudio": { "enabled": false, "volume": 100 },
+  "desktopAudio": { "enabled": true, "volume": 100 },
+  "desktopDevice": null,
   "micAudio": { "enabled": false, "volume": 100 },
   "micDevice": null,
   "bookmarkHotkey": false,
   "hotkey": "F9",
   "folder": null,
   "maxStorageGb": 20,
+  "deleteFirst": "fullGame",
   "keepFullGamesDays": 7
 }

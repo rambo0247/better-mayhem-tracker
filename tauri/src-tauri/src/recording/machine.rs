@@ -1,5 +1,8 @@
 //! When a game is recorded: Idle -> WaitingForWindow -> Recording ->
 //! Finalizing -> Idle, driven by the client's phase and the game window.
+//! The client's phase alone says a game is over: the game's window can go
+//! and come back while it runs (alt-tab out of fullscreen, the switch into
+//! fullscreen at load), and the recording waits in Paused for it.
 //! Pure; the service performs the actions it returns.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10,6 +13,11 @@ pub enum State {
         game_id: i64,
     },
     Recording {
+        game_id: i64,
+    },
+    /// The window went away mid-game. The recording stays open, and goes on
+    /// in the same file when a window turns up again.
+    Paused {
         game_id: i64,
     },
     /// Capture stopped; the files are being written
@@ -42,6 +50,10 @@ pub enum Action {
     StartCapture {
         game_id: i64,
     },
+    /// Stop capturing the window that went away; keep the recording open
+    PauseCapture,
+    /// Capture the window that turned up, into the open recording
+    ResumeCapture,
     /// Stop capturing and write the game's files
     Finalize {
         game_id: i64,
@@ -67,12 +79,15 @@ pub fn step(state: State, input: Input, enabled: bool) -> (State, Option<Action>
         ),
         // The game ended, or the client left, before its window ever opened
         (WaitingForWindow { .. }, OutOfGame | ClientGone) => (Idle, None),
-        (Recording { game_id }, OutOfGame | WindowClosed | CaptureFailed) => {
+        (Recording { game_id }, WindowClosed) => (Paused { game_id }, Some(Action::PauseCapture)),
+        (Paused { game_id }, WindowFound) => (Recording { game_id }, Some(Action::ResumeCapture)),
+        (Recording { game_id }, OutOfGame | CaptureFailed)
+        | (Paused { game_id }, OutOfGame | ClientGone | CaptureFailed) => {
             (Finalizing { game_id }, Some(Action::Finalize { game_id }))
         }
         (Finalizing { .. }, Finalized) => (Idle, None),
         // Everything else changes nothing: a client that drops mid-game leaves
-        // the recording running until the window closes, and a second
+        // the recording running while the window is open, and a second
         // InGame for the same game (Reconnect) is the same game
         (state, _) => (state, None),
     }
@@ -134,21 +149,66 @@ mod tests {
     }
 
     #[test]
-    fn the_window_closing_or_capture_failing_finalizes() {
-        for end in [WindowClosed, CaptureFailed] {
-            let (state, actions) = run(&[GAME, WindowFound, end], true);
-            assert_eq!(state, Finalizing { game_id: 7 });
-            assert_eq!(actions.last(), Some(&Action::Finalize { game_id: 7 }));
-        }
+    fn capture_failing_finalizes() {
+        let (state, actions) = run(&[GAME, WindowFound, CaptureFailed], true);
+        assert_eq!(state, Finalizing { game_id: 7 });
+        assert_eq!(actions.last(), Some(&Action::Finalize { game_id: 7 }));
+    }
+
+    /// Tabbing out of a fullscreen game closes its window on macOS, and the
+    /// switch into fullscreen as it loads replaces it: the same game goes on.
+    #[test]
+    fn a_window_that_goes_and_comes_back_mid_game_carries_on_the_recording() {
+        let (state, actions) = run(
+            &[
+                GAME,
+                WindowFound,
+                WindowClosed,
+                GAME,
+                WindowFound,
+                WindowClosed,
+                WindowFound,
+            ],
+            true,
+        );
+        assert_eq!(state, Recording { game_id: 7 });
+        assert_eq!(
+            actions,
+            [
+                Action::WatchForWindow,
+                Action::StartCapture { game_id: 7 },
+                Action::PauseCapture,
+                Action::ResumeCapture,
+                Action::PauseCapture,
+                Action::ResumeCapture,
+            ]
+        );
     }
 
     #[test]
-    fn the_client_dropping_mid_game_keeps_recording_until_the_window_closes() {
+    fn a_paused_recording_ends_with_the_game_or_the_client() {
+        for end in [OutOfGame, ClientGone, CaptureFailed] {
+            let (state, actions) = run(&[GAME, WindowFound, WindowClosed, end], true);
+            assert_eq!(state, Finalizing { game_id: 7 });
+            assert_eq!(actions.last(), Some(&Action::Finalize { game_id: 7 }));
+        }
+        // Recording switched off while paused still finishes the game
+        let (state, _) = step(Paused { game_id: 7 }, OutOfGame, false);
+        assert_eq!(state, Finalizing { game_id: 7 });
+    }
+
+    #[test]
+    fn the_client_dropping_mid_game_keeps_recording_while_the_window_is_open() {
         let (state, _) = run(&[GAME, WindowFound, ClientGone, GAME], true);
         assert_eq!(state, Recording { game_id: 7 });
-        let (state, actions) = run(&[GAME, WindowFound, ClientGone, WindowClosed], true);
+        // The window closing after that pauses; the service then reports the
+        // client still gone, which ends it
+        let (state, actions) = run(
+            &[GAME, WindowFound, ClientGone, WindowClosed, ClientGone],
+            true,
+        );
         assert_eq!(state, Finalizing { game_id: 7 });
-        assert_eq!(actions.len(), 3);
+        assert_eq!(actions.len(), 4);
     }
 
     #[test]

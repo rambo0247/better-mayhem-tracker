@@ -1,5 +1,6 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
-import type { Capabilities, MicDevice, PermissionState, RecordingStorage } from "../bindings";
+import PermissionLine, { type PermissionKind } from "../components/PermissionLine";
+import type { Capabilities, AudioDevice, RecordingStorage } from "../bindings";
 import Select from "../components/Select";
 import { FolderOpenIcon } from "../components/SettingsIcons";
 import { api } from "../lib/api-shim";
@@ -8,10 +9,9 @@ import {
   RECORDING_SETTING,
   formatStorage,
   parseRecordingSettings,
-  permissionView,
   type ClipEvents,
+  type DeleteFirst,
   type Keep,
-  type PermissionTone,
   type Quality,
   type RecordingSettings,
 } from "./settings-model";
@@ -23,6 +23,11 @@ const KEEP_OPTIONS: { value: Keep; label: string }[] = [
   { value: "clips", label: "Clips only" },
   { value: "fullGame", label: "Full game only" },
   { value: "both", label: "Full game and clips" },
+];
+
+const DELETE_FIRST_OPTIONS: { value: DeleteFirst; label: string }[] = [
+  { value: "fullGame", label: "Oldest full games" },
+  { value: "clip", label: "Oldest clips" },
 ];
 
 const QUALITY_OPTIONS: { value: Quality; label: string }[] = [
@@ -50,58 +55,15 @@ const HOTKEY_OPTIONS = Array.from({ length: 12 }, (_, i) => ({
   label: `F${i + 1}`,
 }));
 
-const TONE_DOT: Record<PermissionTone, string> = {
-  ok: "bg-lol-win",
-  warn: "bg-lol-gold",
-  bad: "bg-lol-loss",
-  muted: "bg-lol-text/50",
-};
-
 const NO_CAPS: Capabilities = {
   screen: "unsupported",
   microphone: "unsupported",
-  appAudio: false,
-  appAudioReason: null,
+  keyboard: "unsupported",
+  desktopAudio: false,
+  desktopAudioReason: null,
   supported: false,
   unsupportedReason: null,
 };
-
-// A grant's state under the setting that needs it, with the way to fix it
-function PermissionLine(props: {
-  state: PermissionState;
-  what: "Screen Recording" | "Microphone";
-  kind: "screen" | "microphone";
-}) {
-  const view = () => permissionView(props.state, props.what);
-  return (
-    <div
-      class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-lol-line bg-black/20 px-3 py-2 text-[13px]"
-      data-permission={props.kind}
-    >
-      <span class="flex items-center gap-2 text-lol-text-bright">
-        <span class={["h-1.5 w-1.5 shrink-0 rounded-full", TONE_DOT[view().tone]]} />
-        {props.what}: {view().label}
-      </span>
-      <Show when={view().note}>
-        <span class="min-w-0 flex-1 text-lol-text">{view().note}</span>
-      </Show>
-      <Show when={view().settings || view().restart}>
-        <div class="ml-auto flex gap-2">
-          <Show when={view().settings}>
-            <button class="btn btn-sm" onClick={() => void api.openPermissionSettings(props.kind)}>
-              {IS_MAC ? "Open System Settings" : "Open Windows Settings"}
-            </button>
-          </Show>
-          <Show when={view().restart}>
-            <button class="btn btn-sm" onClick={() => void api.restartApp()}>
-              Restart app
-            </button>
-          </Show>
-        </div>
-      </Show>
-    </div>
-  );
-}
 
 // A whole number typed in place, saved when the field is left or Enter is
 // pressed rather than on every keystroke
@@ -165,7 +127,8 @@ function Volume(props: {
 export default function RecordingSection() {
   const [settings, setSettings] = createSignal<RecordingSettings>(RECORDING_DEFAULTS);
   const [caps, setCaps] = createSignal<Capabilities>(NO_CAPS);
-  const [mics, setMics] = createSignal<MicDevice[]>([]);
+  const [mics, setMics] = createSignal<AudioDevice[]>([]);
+  const [outputs, setOutputs] = createSignal<AudioDevice[]>([]);
   const [storage, setStorage] = createSignal<RecordingStorage | null>(null);
 
   const refreshCaps = () => void api.getRecordingCapabilities().then((c) => c && setCaps(c));
@@ -176,6 +139,7 @@ export default function RecordingSection() {
     refreshCaps();
     refreshStorage();
     void api.getMicDevices().then((list) => setMics(list ?? []));
+    void api.getOutputDevices().then((list) => setOutputs(list ?? []));
     // Back from System Settings with a grant changed
     window.addEventListener("focus", refreshCaps);
     return () => window.removeEventListener("focus", refreshCaps);
@@ -192,7 +156,7 @@ export default function RecordingSection() {
   const update = (patch: Partial<RecordingSettings>, delay = 0) =>
     save({ ...settings(), ...patch }, delay);
 
-  const ask = async (kind: "screen" | "microphone") => {
+  const ask = async (kind: PermissionKind) => {
     await api.requestRecordingPermission(kind);
     refreshCaps();
   };
@@ -209,17 +173,30 @@ export default function RecordingSection() {
     if (on && !["granted", "notNeeded"].includes(caps().microphone)) void ask("microphone");
   };
 
+  const toggleHotkey = () => {
+    const on = !settings().bookmarkHotkey;
+    update({ bookmarkHotkey: on });
+    if (on && IS_MAC && caps().keyboard === "notDetermined") void ask("keyboard");
+  };
+
   const chooseFolder = async () => {
     const picked = await api.chooseRecordingFolder();
     if (picked) update({ folder: picked });
   };
 
   const unsupported = () => !caps().supported;
-  const appAudioOff = () => !caps().appAudio;
+  const desktopAudioOff = () => !caps().desktopAudio;
   const usedShare = () => {
     const used = storage()?.usedBytes ?? 0;
     return Math.min(1, used / (settings().maxStorageGb * 1e9));
   };
+  const outputOptions = () => [
+    { value: "", label: "System default" },
+    ...outputs().map((d) => ({
+      value: d.id,
+      label: d.isDefault ? `${d.name} (default)` : d.name,
+    })),
+  ];
   const micOptions = () => [
     { value: "", label: "System default" },
     ...mics().map((m) => ({ value: m.id, label: m.isDefault ? `${m.name} (default)` : m.name })),
@@ -229,7 +206,7 @@ export default function RecordingSection() {
     <Section id="recording">
       <Row
         title="Record games"
-        description="Records the League game window, and nothing else on screen, while you play, then keeps what you choose below when the game ends. Uses your computer's own video encoder."
+        description="Record the League game window while you play. Nothing else on your screen is captured. When the game ends, the app keeps what you pick below."
         control={
           <Switch
             label="Record games"
@@ -246,13 +223,18 @@ export default function RecordingSection() {
           {(reason) => <p class="mt-2 text-[13px] text-lol-text">{reason()}</p>}
         </Show>
         <Show when={IS_MAC && !unsupported()}>
-          <PermissionLine state={caps().screen} what="Screen Recording" kind="screen" />
+          <PermissionLine
+            state={caps().screen}
+            what="Screen Recording"
+            kind="screen"
+            onAsk={() => void ask("screen")}
+          />
         </Show>
       </Row>
 
       <Row
         title="What to keep"
-        description="The whole game is always recorded while you play. When it ends, this decides what stays: clips of the moments below, the full recording, or both."
+        description="When a game ends, keep clips of the moments below, the full game, or both."
         control={
           <Select
             class="w-[188px]"
@@ -266,7 +248,7 @@ export default function RecordingSection() {
 
       <Row
         title="Moments to clip"
-        description="Each of these you or the game produces gets its own clip. A multikill's clip starts at its first kill, and moments close together share one clip."
+        description="Each moment you pick gets its own clip. Moments close together share one clip."
       >
         <div class="mt-3 flex flex-wrap gap-2">
           <For each={CLIP_EVENTS}>
@@ -292,19 +274,23 @@ export default function RecordingSection() {
             }}
           </For>
         </div>
-        <div class="mt-3 flex items-center justify-between gap-6 rounded-lg border border-lol-line bg-black/15 px-4 py-2.5">
-          <span class="text-[14px] text-lol-text-bright">Also clip allies' multikills</span>
-          <Switch
-            label="Also clip allies' multikills"
-            checked={settings().allyMultikills}
-            onChange={() => update({ allyMultikills: !settings().allyMultikills })}
-          />
-        </div>
       </Row>
 
       <Row
+        title="Allies' multikills"
+        description="Also clip your teammates' multikills, not only yours."
+        control={
+          <Switch
+            label="Allies' multikills"
+            checked={settings().allyMultikills}
+            onChange={() => update({ allyMultikills: !settings().allyMultikills })}
+          />
+        }
+      />
+
+      <Row
         title="Clip length"
-        description="How much of the game each clip keeps before and after its moment."
+        description="How many seconds each clip shows before and after its moment."
         control={
           <>
             <NumberField
@@ -329,7 +315,7 @@ export default function RecordingSection() {
 
       <Row
         title="Quality"
-        description="Native records at the game window's own size. Higher settings make bigger files."
+        description="Higher quality looks sharper and takes more space. Native matches your game's own resolution."
         control={
           <Select
             class="w-[168px]"
@@ -342,75 +328,58 @@ export default function RecordingSection() {
       />
 
       <Row
-        title="Game audio"
+        title="Desktop audio"
         description={
-          appAudioOff()
-            ? (caps().appAudioReason ?? "Not available on this computer")
-            : "League's own sound. Music and other apps are never recorded."
+          desktopAudioOff()
+            ? (caps().desktopAudioReason ?? "Not available on this computer")
+            : "The sound your computer plays during a game: the game, voice chat and music."
         }
         control={
           <>
             <Volume
-              label="Game audio"
-              value={settings().gameAudio.volume}
-              disabled={!settings().gameAudio.enabled || appAudioOff()}
-              onChange={(volume) => update({ gameAudio: { ...settings().gameAudio, volume } }, 300)}
-            />
-            <Switch
-              label="Game audio"
-              checked={settings().gameAudio.enabled && !appAudioOff()}
-              disabled={appAudioOff()}
-              unavailable={appAudioOff()}
-              lockedNote={caps().appAudioReason ?? undefined}
-              onChange={() =>
-                update({
-                  gameAudio: { ...settings().gameAudio, enabled: !settings().gameAudio.enabled },
-                })
-              }
-            />
-          </>
-        }
-      />
-
-      <Row
-        title="Discord voice chat"
-        description={
-          appAudioOff()
-            ? (caps().appAudioReason ?? "Not available on this computer")
-            : "What you hear in Discord. This records other people's voices, so check they're fine with it. If Discord opens mid-game, it's picked up from then."
-        }
-        control={
-          <>
-            <Volume
-              label="Discord"
-              value={settings().discordAudio.volume}
-              disabled={!settings().discordAudio.enabled || appAudioOff()}
+              label="Desktop audio"
+              value={settings().desktopAudio.volume}
+              disabled={!settings().desktopAudio.enabled || desktopAudioOff()}
               onChange={(volume) =>
-                update({ discordAudio: { ...settings().discordAudio, volume } }, 300)
+                update({ desktopAudio: { ...settings().desktopAudio, volume } }, 300)
               }
             />
             <Switch
-              label="Discord voice chat"
-              checked={settings().discordAudio.enabled && !appAudioOff()}
-              disabled={appAudioOff()}
-              unavailable={appAudioOff()}
-              lockedNote={caps().appAudioReason ?? undefined}
+              label="Desktop audio"
+              checked={settings().desktopAudio.enabled && !desktopAudioOff()}
+              disabled={desktopAudioOff()}
+              unavailable={desktopAudioOff()}
+              lockedNote={caps().desktopAudioReason ?? undefined}
               onChange={() =>
                 update({
-                  discordAudio: {
-                    ...settings().discordAudio,
-                    enabled: !settings().discordAudio.enabled,
+                  desktopAudio: {
+                    ...settings().desktopAudio,
+                    enabled: !settings().desktopAudio.enabled,
                   },
                 })
               }
             />
           </>
         }
-      />
+      >
+        {/* macOS records the whole system mix; Windows can take one output device */}
+        <Show when={outputs().length > 0}>
+          <div class="mt-3 flex items-center gap-3">
+            <span class="text-[13px] text-lol-text">Device</span>
+            <Select
+              class="w-[280px]"
+              aria-label="Desktop audio device"
+              value={settings().desktopDevice ?? ""}
+              options={outputOptions()}
+              onChange={(id) => update({ desktopDevice: id || null })}
+            />
+          </div>
+        </Show>
+      </Row>
 
       <Row
         title="Microphone"
-        description="Your own voice, from the microphone below."
+        description="Record your voice too."
         control={
           <>
             <Volume
@@ -434,13 +403,18 @@ export default function RecordingSection() {
           />
         </div>
         <Show when={settings().micAudio.enabled && !unsupported()}>
-          <PermissionLine state={caps().microphone} what="Microphone" kind="microphone" />
+          <PermissionLine
+            state={caps().microphone}
+            what="Microphone"
+            kind="microphone"
+            onAsk={() => void ask("microphone")}
+          />
         </Show>
       </Row>
 
       <Row
         title="Bookmark hotkey"
-        description="Press it during a game to mark the moment. The mark shows on the game's timeline, and gets a clip of its own while Bookmarks is picked above."
+        description="Press it in a game to mark a moment. Marks show on the game's timeline, and get their own clip when Bookmarks is picked above."
         control={
           <>
             <Select
@@ -453,11 +427,20 @@ export default function RecordingSection() {
             <Switch
               label="Bookmark hotkey"
               checked={settings().bookmarkHotkey}
-              onChange={() => update({ bookmarkHotkey: !settings().bookmarkHotkey })}
+              onChange={toggleHotkey}
             />
           </>
         }
-      />
+      >
+        <Show when={IS_MAC && settings().bookmarkHotkey && !unsupported()}>
+          <PermissionLine
+            state={caps().keyboard}
+            what="Input Monitoring"
+            kind="keyboard"
+            onAsk={() => void ask("keyboard")}
+          />
+        </Show>
+      </Row>
 
       <Row
         title="Recordings folder"
@@ -482,7 +465,7 @@ export default function RecordingSection() {
 
       <Row
         title="Storage limit"
-        description="When recordings pass this, the oldest clips go first. Favorites are kept."
+        description="When your recordings take more than this, the oldest are deleted to make room. Favorites are never deleted."
         control={
           <NumberField
             label="Storage limit"
@@ -508,8 +491,22 @@ export default function RecordingSection() {
       </Row>
 
       <Row
+        title="When storage is full, delete first"
+        description="Full games take up the most space, so deleting them first keeps your clips longer."
+        control={
+          <Select
+            class="w-[188px]"
+            aria-label="When storage is full, delete first"
+            value={settings().deleteFirst}
+            options={DELETE_FIRST_OPTIONS}
+            onChange={(deleteFirst) => update({ deleteFirst })}
+          />
+        }
+      />
+
+      <Row
         title="Delete full games after"
-        description="Full recordings take the most room. Clips cut from them stay."
+        description="Full games are deleted after this many days. Clips made from them are kept."
         control={
           <NumberField
             label="Delete full games after"

@@ -1,6 +1,7 @@
 //! What stays on disk. Full recordings older than the setting go first; then,
-//! while the folder is over its cap, the oldest clips that aren't favorites,
-//! then the oldest full recordings. Favorites are never deleted. Choosing is
+//! while the folder is over its cap, the oldest of the kind the setting picks
+//! (full recordings by default, or clips), then the oldest of the other.
+//! Favorites are never deleted. Choosing is
 //! pure ([`select`]); [`apply`] deletes files before rows and [`reconcile`]
 //! drops rows whose file is gone and files no row names, so a crash part way
 //! leaves nothing the next run can't finish.
@@ -10,9 +11,12 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, params};
 
+use super::library::jpeg_beside;
+
 const DAY_MS: i64 = 86_400_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Kind {
     FullGame,
     Clip,
@@ -27,8 +31,22 @@ pub struct Item {
     pub favorite: bool,
 }
 
+/// How much the folder keeps: the settings retention reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub keep_full_days: u32,
+    pub cap_bytes: u64,
+    /// Over the cap, the kind that goes first
+    pub first: Kind,
+}
+
 /// The items to delete, in order.
-pub fn select(items: &[Item], keep_full_days: u32, cap_bytes: u64, now_ms: i64) -> Vec<Item> {
+pub fn select(items: &[Item], limits: Limits, now_ms: i64) -> Vec<Item> {
+    let Limits {
+        keep_full_days,
+        cap_bytes,
+        first,
+    } = limits;
     let oldest_kept = now_ms - i64::from(keep_full_days) * DAY_MS;
     let mut doomed: Vec<Item> = items
         .iter()
@@ -44,8 +62,8 @@ pub fn select(items: &[Item], keep_full_days: u32, cap_bytes: u64, now_ms: i64) 
         .iter()
         .filter(|i| !i.favorite && !doomed.contains(i))
         .collect();
-    // Clips first, then full games, each oldest first
-    candidates.sort_by_key(|i| (i.kind == Kind::FullGame, i.created_at, i.id));
+    // The kind that goes first, then the other, each oldest first
+    candidates.sort_by_key(|i| (i.kind != first, i.created_at, i.id));
     for item in candidates {
         if total <= cap_bytes {
             break;
@@ -99,7 +117,9 @@ pub fn delete(conn: &Connection, kind: Kind, id: i64) -> rusqlite::Result<()> {
     let files: Vec<Option<String>> = match kind {
         Kind::FullGame => conn
             .query_row("SELECT path FROM recordings WHERE id = ?", [id], |r| {
-                Ok(vec![r.get(0)?])
+                let video: String = r.get(0)?;
+                let cover = jpeg_beside(Path::new(&video)).display().to_string();
+                Ok(vec![Some(video), Some(cover)])
             })
             .unwrap_or_default(),
         Kind::Clip => conn
@@ -141,6 +161,9 @@ pub fn reconcile(conn: &Connection, folder: &Path) -> rusqlite::Result<()> {
             .collect::<rusqlite::Result<_>>()?;
         for (id, path, thumb) in rows {
             if Path::new(&path).exists() {
+                if kind == Kind::FullGame {
+                    named.insert(jpeg_beside(Path::new(&path)));
+                }
                 named.insert(PathBuf::from(path));
                 named.extend(thumb.map(PathBuf::from));
             } else {
@@ -172,12 +195,11 @@ pub fn reconcile(conn: &Connection, folder: &Path) -> rusqlite::Result<()> {
 pub fn apply(
     conn: &Connection,
     folder: &Path,
-    keep_full_days: u32,
-    cap_bytes: u64,
+    limits: Limits,
     now_ms: i64,
 ) -> rusqlite::Result<Vec<Item>> {
     reconcile(conn, folder)?;
-    let doomed = select(&items(conn)?, keep_full_days, cap_bytes, now_ms);
+    let doomed = select(&items(conn)?, limits, now_ms);
     for item in &doomed {
         delete(conn, item.kind, item.id)?;
     }
@@ -200,6 +222,14 @@ mod tests {
         }
     }
 
+    fn limits(cap_bytes: u64, first: Kind) -> Limits {
+        Limits {
+            keep_full_days: 7,
+            cap_bytes,
+            first,
+        }
+    }
+
     fn ids(items: &[Item]) -> Vec<(Kind, i64)> {
         items.iter().map(|i| (i.kind, i.id)).collect()
     }
@@ -212,13 +242,13 @@ mod tests {
             item(Kind::Clip, 3, 30, 10, false),
         ];
         assert_eq!(
-            ids(&select(&items, 7, u64::MAX, NOW)),
+            ids(&select(&items, limits(u64::MAX, Kind::FullGame), NOW)),
             [(Kind::FullGame, 1)]
         );
     }
 
     #[test]
-    fn over_the_cap_the_oldest_clips_go_first_then_full_games() {
+    fn over_the_cap_set_to_clips_the_oldest_clips_go_first_then_full_games() {
         let items = [
             item(Kind::FullGame, 1, 2, 600, false),
             item(Kind::Clip, 2, 5, 100, false),
@@ -228,12 +258,12 @@ mod tests {
         ];
         // 1000 MB against an 800 MB cap: the two oldest plain clips are enough
         assert_eq!(
-            ids(&select(&items, 7, 800_000_000, NOW)),
+            ids(&select(&items, limits(800_000_000, Kind::Clip), NOW)),
             [(Kind::Clip, 2), (Kind::Clip, 5)]
         );
         // Against 250 MB every plain clip goes, then the full game
         assert_eq!(
-            ids(&select(&items, 7, 250_000_000, NOW)),
+            ids(&select(&items, limits(250_000_000, Kind::Clip), NOW)),
             [
                 (Kind::Clip, 2),
                 (Kind::Clip, 5),
@@ -244,9 +274,30 @@ mod tests {
     }
 
     #[test]
+    fn over_the_cap_by_default_the_oldest_full_games_go_first_and_clips_stay() {
+        let items = [
+            item(Kind::FullGame, 1, 3, 2000, false),
+            item(Kind::FullGame, 2, 1, 2000, false),
+            item(Kind::FullGame, 3, 2, 2000, true),
+            item(Kind::Clip, 4, 5, 50, false),
+            item(Kind::Clip, 5, 1, 50, false),
+        ];
+        // 6100 MB against a 4500 MB cap: the oldest plain full game is enough
+        assert_eq!(
+            ids(&select(&items, limits(4_500_000_000, Kind::FullGame), NOW)),
+            [(Kind::FullGame, 1)]
+        );
+        // Against 2050 MB both plain full games go, then the oldest clip
+        assert_eq!(
+            ids(&select(&items, limits(2_050_000_000, Kind::FullGame), NOW)),
+            [(Kind::FullGame, 1), (Kind::FullGame, 2), (Kind::Clip, 4)]
+        );
+    }
+
+    #[test]
     fn favorites_are_never_deleted_even_over_the_cap() {
         let items = [item(Kind::Clip, 1, 50, 900, true)];
-        assert!(select(&items, 7, 1, NOW).is_empty());
+        assert!(select(&items, limits(1, Kind::Clip), NOW).is_empty());
     }
 
     #[test]
@@ -256,7 +307,7 @@ mod tests {
             item(Kind::Clip, 2, 40, 100, false),
         ];
         assert_eq!(
-            ids(&select(&items, 7, 500_000_000, NOW)),
+            ids(&select(&items, limits(500_000_000, Kind::FullGame), NOW)),
             [(Kind::FullGame, 1)]
         );
     }
@@ -282,6 +333,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         let conn = db(&dir);
         let game = file(&dir, "games/1.mp4", 10);
+        let cover = file(&dir, "games/1.jpg", 1);
+        let kept = file(&dir, "games/4.mp4", 10);
+        let kept_cover = file(&dir, "games/4.jpg", 1);
         let clip = file(&dir, "clips/2.mp4", 10);
         let thumb = file(&dir, "clips/2.jpg", 1);
         let orphan = file(&dir, "clips/9.mp4", 1);
@@ -289,6 +343,11 @@ mod tests {
         conn.execute(
             "INSERT INTO recordings VALUES (1, 1, ?, 0, 1000, 10, 2, 2, 60, ?)",
             params![game, NOW - 9 * DAY_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO recordings VALUES (4, 4, ?, 0, 1000, 10, 2, 2, 60, ?)",
+            params![kept, NOW],
         )
         .unwrap();
         conn.execute(
@@ -306,9 +365,11 @@ mod tests {
         )
         .unwrap();
 
-        let gone = apply(&conn, &dir, 7, u64::MAX, NOW).unwrap();
+        let gone = apply(&conn, &dir, limits(u64::MAX, Kind::FullGame), NOW).unwrap();
         assert_eq!(ids(&gone), [(Kind::FullGame, 1)]);
         assert!(!Path::new(&game).exists() && !Path::new(&orphan).exists());
+        assert!(!Path::new(&cover).exists(), "a game's cover goes with it");
+        assert!(Path::new(&kept).exists() && Path::new(&kept_cover).exists());
         assert!(Path::new(&clip).exists() && Path::new(&thumb).exists());
         assert!(
             Path::new(&partial).exists(),
@@ -323,7 +384,11 @@ mod tests {
             .unwrap();
         assert_eq!(clips, [(2, None)]);
         // A second run finds nothing left to do
-        assert!(apply(&conn, &dir, 7, u64::MAX, NOW).unwrap().is_empty());
+        assert!(
+            apply(&conn, &dir, limits(u64::MAX, Kind::FullGame), NOW)
+                .unwrap()
+                .is_empty()
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -29,8 +29,8 @@ export const profileIconUrl = (id: number): string => forWebview(shared.profileI
 
 export const championSplashUrl = (id: number): string => forWebview(shared.championSplashUrl(id));
 
-export type MediaKind = "clip" | "recording" | "thumb";
+export type MediaKind = "clip" | "recording" | "thumb" | "cover";
 
-/** The URL of a clip's video, a full recording's video, or a clip's thumbnail. */
+/** The URL of a clip's video, a full recording's video, a clip's thumbnail, or a recording's cover. */
 export const mediaUrl = (kind: MediaKind, id: number): string =>
   forWebview(`${SCHEME_BASE}media/${kind}/${id}`);

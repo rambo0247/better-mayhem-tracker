@@ -546,6 +546,8 @@ contract! {
         list_backups = "listBackups" "backup:list" () -> Vec<BackupInfo>;
         create_backup = "createBackup" "backup:create" () -> CreateBackupResult;
         restore_backup = "restoreBackup" "backup:restore" (file: Js<String>) -> RestoreBackupResult;
+        delete_backup = "deleteBackup" "backup:delete" (file: Js<String>) -> ();
+        prune_backups = "pruneBackups" "backup:prune" () -> ();
         get_recovery_report = "getRecoveryReport" "backup:recovery-report" () -> Option<RecoveryReport>;
         open_backup_folder = "openBackupFolder" "backup:open-folder" () -> ();
     }
@@ -568,7 +570,8 @@ contract! {
             (kind: Js<String>) -> crate::recording::capture::PermissionState;
         open_permission_settings = "openPermissionSettings" "recording:open-permission-settings"
             (kind: Js<String>) -> ();
-        get_mic_devices = "getMicDevices" "recording:mic-devices" () -> Vec<crate::recording::capture::MicDevice>;
+        get_mic_devices = "getMicDevices" "recording:mic-devices" () -> Vec<crate::recording::capture::AudioDevice>;
+        get_output_devices = "getOutputDevices" "recording:output-devices" () -> Vec<crate::recording::capture::AudioDevice>;
         get_recording_storage = "getRecordingStorage" "recording:storage" () -> recording::RecordingStorage;
         choose_recording_folder = "chooseRecordingFolder" "recording:choose-folder" () -> Option<String>;
         open_recording_folder = "openRecordingFolder" "recording:open-folder" () -> ();
@@ -581,7 +584,7 @@ contract! {
         delete_clip = "deleteClip" "recording:delete-clip" (clip_id: Js<i64>) -> ();
         delete_recording = "deleteRecording" "recording:delete-recording" (game_id: Js<i64>) -> ();
         reveal_media = "revealMedia" "recording:reveal" (kind: Js<String>, id: Js<i64>) -> ();
-        save_clip_thumbnail = "saveClipThumbnail" "recording:save-thumbnail" (clip_id: Js<i64>, jpeg_base64: Js<String>) -> ();
+        save_thumbnail = "saveThumbnail" "recording:save-thumbnail" (kind: Js<String>, id: Js<i64>, jpeg_base64: Js<String>) -> ();
         create_clip = "createClip" "recording:create-clip" (game_id: Js<i64>, start_ms: Js<i64>, end_ms: Js<i64>) -> i64;
         create_highlight = "createHighlight" "recording:create-highlight" (game_id: Js<i64>) -> i64;
     }
@@ -598,13 +601,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_holds_82_unique_channels_and_methods() {
+    fn registry_holds_85_unique_channels_and_methods() {
         let registry = registry();
-        assert_eq!(registry.len(), 82);
+        assert_eq!(registry.len(), 85);
         let channels: HashSet<_> = registry.iter().map(|c| c.channel).collect();
         let methods: HashSet<_> = registry.iter().map(|c| c.method).collect();
-        assert_eq!(channels.len(), 82, "a channel appears twice");
-        assert_eq!(methods.len(), 82, "a method appears twice");
+        assert_eq!(channels.len(), 85, "a channel appears twice");
+        assert_eq!(methods.len(), 85, "a method appears twice");
     }
 
     #[test]

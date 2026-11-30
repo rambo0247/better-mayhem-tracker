@@ -20,6 +20,8 @@ pub struct ClipWindow {
 struct Moment {
     start_ms: i64,
     end_ms: i64,
+    /// When the moment itself happened: the kill that completed it
+    at_ms: i64,
     kind: &'static str,
     title: String,
     /// The player a multikill belongs to, so a double folded into the triple
@@ -71,6 +73,7 @@ fn moments(events: &[GameEvent], settings: &RecordingSettings) -> Vec<Moment> {
     let around = |at: i64, kind, title: String| Moment {
         start_ms: at - before,
         end_ms: at + after,
+        at_ms: at,
         kind,
         title,
         multikill_by: None,
@@ -115,6 +118,7 @@ fn moments(events: &[GameEvent], settings: &RecordingSettings) -> Vec<Moment> {
                 out.push(Moment {
                     start_ms: first - before,
                     end_ms: at + after,
+                    at_ms: at,
                     kind,
                     title,
                     multikill_by: Some(killer.unwrap_or_default().to_owned()),
@@ -170,9 +174,12 @@ pub fn plan_clips(
         .map(|m| Moment {
             start_ms: (m.start_ms + offset_ms).clamp(0, length),
             end_ms: (m.end_ms + offset_ms).clamp(0, length),
+            at_ms: m.at_ms + offset_ms,
             ..m
         })
-        .filter(|m| m.end_ms > m.start_ms)
+        // A moment the video doesn't show, only its tail or lead-in: the
+        // recording started after it (the app opened mid-game) or ended before
+        .filter(|m| (0..=length).contains(&m.at_ms) && m.end_ms > m.start_ms)
         .collect();
     placed.sort_by_key(|m| (m.start_ms, m.end_ms));
 
@@ -324,6 +331,9 @@ mod tests {
         assert_eq!((clips[0].start_ms, clips[0].end_ms), (0, 20_000));
         // A moment wholly outside the video makes no clip
         assert!(plan_clips(&triple(), &settings(), -200_000, 60_000).is_empty());
+        // Nor one whose kill came before the video, with only its tail in it:
+        // the app opened mid-game 1 s after the triple
+        assert!(plan_clips(&triple(), &settings(), -110_000, 60_000).is_empty());
     }
 
     #[test]

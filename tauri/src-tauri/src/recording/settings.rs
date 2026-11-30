@@ -9,10 +9,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::capture::Quality;
+use super::retention::{Kind, Limits};
 use crate::db::js::Cell;
 use crate::db::settings::get_setting;
 
 pub const RECORDING_SETTING: &str = "recording";
+/// Set once the recording setup dialog has been closed: `SETUP_SEEN` in
+/// `src/lib/recordingSetup.ts`.
+pub const SETUP_SEEN_SETTING: &str = "recording_setup_seen";
 
 const DEFAULTS: &str = include_str!("../../../src/lib/recording-defaults.json");
 
@@ -66,8 +70,11 @@ pub struct RecordingSettings {
     pub seconds_before: u32,
     pub seconds_after: u32,
     pub quality: Quality,
-    pub game_audio: AudioSource,
-    pub discord_audio: AudioSource,
+    /// Everything the computer plays: the game, voice chat, music
+    pub desktop_audio: AudioSource,
+    /// An output device id from the recorder's list; none is the system
+    /// default. macOS records the whole system mix, whichever device plays it.
+    pub desktop_device: Option<String>,
     pub mic_audio: AudioSource,
     /// A device id from the recorder's list; none is the system default
     pub mic_device: Option<String>,
@@ -76,6 +83,9 @@ pub struct RecordingSettings {
     /// None is `recordings` beside the data folder
     pub folder: Option<String>,
     pub max_storage_gb: u32,
+    /// Over the storage limit, which kind goes first: full games (the
+    /// default, as they take the most room) or clips
+    pub delete_first: Kind,
     /// Full recordings older than this are deleted; clips stay
     pub keep_full_games_days: u32,
 }
@@ -111,7 +121,14 @@ impl RecordingSettings {
     /// unreadable is the defaults.
     pub fn parse(stored: Option<&str>) -> Self {
         let mut value: Value = serde_json::from_str(DEFAULTS).expect("valid defaults");
-        if let Some(stored) = stored.and_then(|s| serde_json::from_str::<Value>(s).ok()) {
+        if let Some(mut stored) = stored.and_then(|s| serde_json::from_str::<Value>(s).ok()) {
+            // Before desktop audio, the game's own audio was the main source
+            if let Value::Object(map) = &mut stored
+                && !map.contains_key("desktopAudio")
+                && let Some(game) = map.get("gameAudio").cloned()
+            {
+                map.insert("desktopAudio".into(), game);
+            }
             overlay(&mut value, &stored);
         }
         let mut settings: Self = serde_json::from_value(value).unwrap_or_default();
@@ -122,11 +139,7 @@ impl RecordingSettings {
     fn clamp(&mut self) {
         self.seconds_before = self.seconds_before.min(60);
         self.seconds_after = self.seconds_after.min(60);
-        for source in [
-            &mut self.game_audio,
-            &mut self.discord_audio,
-            &mut self.mic_audio,
-        ] {
+        for source in [&mut self.desktop_audio, &mut self.mic_audio] {
             source.volume = source.volume.min(200);
         }
         self.max_storage_gb = self.max_storage_gb.max(1);
@@ -134,6 +147,14 @@ impl RecordingSettings {
 
     pub fn max_storage_bytes(&self) -> u64 {
         u64::from(self.max_storage_gb) * 1_000_000_000
+    }
+
+    pub fn retention_limits(&self) -> Limits {
+        Limits {
+            keep_full_days: self.keep_full_games_days,
+            cap_bytes: self.max_storage_bytes(),
+            first: self.delete_first,
+        }
     }
 
     pub fn load(conn: &Connection) -> rusqlite::Result<Self> {
@@ -150,6 +171,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn game_audio_saved_before_desktop_audio_carries_over() {
+        let settings = RecordingSettings::parse(Some(
+            r#"{"gameAudio": {"enabled": false, "volume": 40}, "discordAudio": {"enabled": true, "volume": 100}}"#,
+        ));
+        assert_eq!(
+            settings.desktop_audio,
+            AudioSource {
+                enabled: false,
+                volume: 40
+            }
+        );
+        // Saved after the change, desktop audio is read as it is
+        let settings = RecordingSettings::parse(Some(
+            r#"{"gameAudio": {"enabled": false, "volume": 40}, "desktopAudio": {"enabled": true, "volume": 90}}"#,
+        ));
+        assert_eq!(settings.desktop_audio.volume, 90);
+    }
+
+    #[test]
+    fn what_goes_first_over_the_limit_is_read_and_defaults_to_full_games() {
+        let before = RecordingSettings::parse(Some(r#"{"maxStorageGb": 50}"#));
+        assert_eq!(before.retention_limits().first, Kind::FullGame);
+        let clips = RecordingSettings::parse(Some(r#"{"deleteFirst": "clip"}"#));
+        assert_eq!(
+            clips.retention_limits(),
+            Limits {
+                keep_full_days: 7,
+                cap_bytes: 20_000_000_000,
+                first: Kind::Clip
+            }
+        );
+    }
+
+    #[test]
     fn the_defaults_file_is_the_whole_shape_and_matches_the_spec() {
         let settings = RecordingSettings::default();
         let again: Value = serde_json::to_value(&settings).unwrap();
@@ -159,12 +214,13 @@ mod tests {
         assert_eq!(settings.quality, Quality::P1080At60);
         assert_eq!((settings.seconds_before, settings.seconds_after), (15, 5));
         assert!(settings.clip_events.triple_kill && !settings.clip_events.double_kill);
-        assert!(settings.game_audio.enabled && !settings.discord_audio.enabled);
+        assert!(settings.desktop_audio.enabled && settings.desktop_device.is_none());
         assert!(!settings.mic_audio.enabled && !settings.bookmark_hotkey);
         assert_eq!(
             (settings.max_storage_gb, settings.keep_full_games_days),
             (20, 7)
         );
+        assert_eq!(settings.delete_first, Kind::FullGame);
     }
 
     #[test]
@@ -183,11 +239,11 @@ mod tests {
     #[test]
     fn a_wrongly_typed_field_takes_its_default_and_numbers_are_clamped() {
         let settings = RecordingSettings::parse(Some(
-            r#"{"enabled": "yes", "secondsBefore": 900, "gameAudio": {"volume": 1000}, "maxStorageGb": 0}"#,
+            r#"{"enabled": "yes", "secondsBefore": 900, "desktopAudio": {"volume": 1000}, "maxStorageGb": 0}"#,
         ));
         assert!(!settings.enabled);
         assert_eq!(settings.seconds_before, 60);
-        assert_eq!(settings.game_audio.volume, 200);
+        assert_eq!(settings.desktop_audio.volume, 200);
         assert_eq!(settings.max_storage_gb, 1);
     }
 

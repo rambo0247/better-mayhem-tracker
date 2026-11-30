@@ -1,14 +1,17 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { ClipInfo, GameEvent } from "../bindings";
 import { mediaUrl } from "../lib/asset-url";
-import {
-  assignLanes,
-  buildMarkers,
-  formatGameTime,
-  type MarkerKind,
-  type MarkerSide,
-} from "../lib/gameEvents";
+import { buildMarkers, formatGameTime, type MarkerKind, type MarkerSide } from "../lib/gameEvents";
 import {
   PLAYBACK_SPEEDS,
   SHOW_ALL_MARKERS,
@@ -17,12 +20,14 @@ import {
   filterMarkers,
   isFiltered,
   placeMarkers,
-  seekPointMs,
   type MarkerFilter,
   type Playable,
 } from "../lib/recordings";
 import { FunnelIcon, ShieldIcon, SkullIcon, SwordsIcon } from "./icons";
-import { TimelineMarker } from "./EventTimeline";
+import ClipEditor from "./ClipEditor";
+import MarkerPills from "./MarkerPills";
+import { type ClipRange, initialRange } from "../lib/clipEditor";
+import { readPlayerVolume, writePlayerVolume } from "../lib/playerVolume";
 import {
   BookmarkIcon,
   ExitFullscreenIcon,
@@ -37,9 +42,6 @@ import {
 
 // The viewer's player, set after Outplayed's: the video, a wide scrubber with a
 // marker above the track for each event, and a control bar under it.
-
-/** Markers closer than this share of the track take the other lane. */
-const LANE_GAP = 0.018;
 
 const KIND_ROWS: { kind: MarkerKind; label: string; icon: () => JSX.Element }[] = [
   { kind: "kill", label: "Kills", icon: () => <SwordsIcon class="h-3.5 w-3.5" /> },
@@ -179,8 +181,15 @@ export default function RecordingPlayer(props: {
   seek: { ms: number } | null;
   /** The Clip and Highlight buttons, given the playhead in the video's own time */
   tools?: (now: () => number) => JSX.Element;
-  /** A clip being marked: from here to the playhead, drawn on the track */
-  marking?: number | null;
+  /** The clip editor is open under the track */
+  editing?: boolean;
+  /** Saves the editor's selection as a clip, with its title */
+  onCreateClip?: (range: ClipRange, title: string) => void;
+  /** The title a clip of a range gets when none is typed */
+  clipTitle?: (range: ClipRange) => string;
+  onCancelEdit?: () => void;
+  /** A clip is being saved */
+  editBusy?: boolean;
 }) {
   let video: HTMLVideoElement | undefined;
   let stage: HTMLDivElement | undefined;
@@ -189,13 +198,38 @@ export default function RecordingPlayer(props: {
   const [time, setTime] = createSignal(0);
   const [measured, setMeasured] = createSignal(0);
   const [playing, setPlaying] = createSignal(false);
-  const [volume, setVolume] = createSignal(1);
-  const [muted, setMuted] = createSignal(false);
+  // Opens at the level last set in any player
+  const saved = readPlayerVolume();
+  const [volume, setVolume] = createSignal(saved.volume);
+  const [muted, setMuted] = createSignal(saved.muted);
   const [speed, setSpeed] = createSignal(1);
   const [filter, setFilter] = createSignal<MarkerFilter>(SHOW_ALL_MARKERS);
   const [fullscreen, setFullscreen] = createSignal(false);
   const [broken, setBroken] = createSignal(false);
   const [hover, setHover] = createSignal<number | null>(null);
+  // Fullscreen controls show while paused, and for a moment after the mouse moves
+  const [awake, setAwake] = createSignal(true);
+  let sleepTimer: ReturnType<typeof setTimeout> | undefined;
+  const wake = () => {
+    setAwake(true);
+    clearTimeout(sleepTimer);
+    sleepTimer = setTimeout(() => setAwake(false), 2500);
+  };
+  const controlsShown = () => awake() || !playing();
+  onCleanup(() => clearTimeout(sleepTimer));
+  // The clip editor's selection, set from the playhead as it opens
+  const [editRange, setEditRange] = createSignal<ClipRange | null>(null);
+  createEffect(
+    () => props.editing === true,
+    (open) => {
+      if (!open) {
+        setEditRange(null);
+        return;
+      }
+      video?.pause();
+      setEditRange(initialRange(untrack(time), untrack(duration)));
+    },
+  );
   let dragging = false;
 
   const src = createMemo(() => mediaUrl(props.source.kind, props.source.id));
@@ -206,12 +240,7 @@ export default function RecordingPlayer(props: {
   const placed = createMemo(() =>
     filterMarkers(placeMarkers(markers(), { ...props.source, durationMs: duration() }), filter()),
   );
-  const lanes = createMemo(() =>
-    assignLanes(
-      placed().map((p) => ({ ...p.marker, timeMs: p.mediaMs })),
-      duration() * LANE_GAP,
-    ),
-  );
+  // The marker row's width, so markers that would overlap share a pill
   const spans = createMemo(() =>
     props.source.kind === "recording" ? clipSpans(props.clips, props.source.id, duration()) : [],
   );
@@ -224,11 +253,27 @@ export default function RecordingPlayer(props: {
     video.currentTime = next / 1000;
     setTime(next);
   };
-  const play = () => void video?.play?.()?.catch(() => {});
+  const play = () => {
+    // Editing, play previews the selection from its start
+    const range = editRange();
+    if (range && (time() < range.startMs || time() >= range.endMs - 50)) seekTo(range.startMs);
+    void video?.play?.()?.catch(() => {});
+  };
   const toggle = () => {
     if (!video) return;
     if (video.paused) play();
     else video.pause();
+  };
+  /** A new playhead time; a preview stops at the selection's end. */
+  const playedTo = (ms: number) => {
+    const range = editRange();
+    if (range && video && !video.paused && ms >= range.endMs) {
+      video.pause();
+      video.currentTime = range.endMs / 1000;
+      setTime(range.endMs);
+      return;
+    }
+    setTime(ms);
   };
   const step = (direction: 1 | -1) => {
     const to = adjacentSeekMs(placed(), time(), direction);
@@ -249,8 +294,10 @@ export default function RecordingPlayer(props: {
     () => props.seek,
     (request) => {
       if (!request) return;
-      untrack(() => seekTo(request.ms));
-      play();
+      untrack(() => {
+        seekTo(request.ms);
+        play();
+      });
     },
   );
 
@@ -258,7 +305,7 @@ export default function RecordingPlayer(props: {
   createEffect(playing, (isPlaying) => {
     if (!isPlaying) return;
     let frame = requestAnimationFrame(function tick() {
-      if (video) setTime(video.currentTime * 1000);
+      if (video) playedTo(video.currentTime * 1000);
       frame = requestAnimationFrame(tick);
     });
     return () => cancelAnimationFrame(frame);
@@ -331,12 +378,25 @@ export default function RecordingPlayer(props: {
   return (
     <div
       ref={(el) => (stage = el)}
-      class={["flex flex-col bg-black", fullscreen() ? "h-full justify-center" : "rounded-lg"]}
+      // Fullscreen, the video fills the screen and the controls float over its
+      // bottom, fading out while it plays and the mouse rests
+      class={[
+        "flex flex-col bg-black",
+        fullscreen() ? "relative h-full" : "rounded-lg",
+        fullscreen() && !controlsShown() && "cursor-none",
+      ]}
+      onPointerMove={wake}
       data-testid="recording-player"
     >
-      <div class={["relative min-h-0 bg-black", fullscreen() ? "flex-1" : "aspect-video"]}>
+      <div
+        class={["min-h-0 bg-black", fullscreen() ? "absolute inset-0" : "relative aspect-video"]}
+      >
         <video
-          ref={(el) => (video = el)}
+          ref={(el) => {
+            video = el;
+            el.volume = saved.volume;
+            el.muted = saved.muted;
+          }}
           src={src()}
           preload="auto"
           playsinline
@@ -351,7 +411,7 @@ export default function RecordingPlayer(props: {
             setMeasured(0);
             setBroken(false);
           }}
-          onTimeUpdate={() => video && !dragging && setTime(video.currentTime * 1000)}
+          onTimeUpdate={() => video && !dragging && playedTo(video.currentTime * 1000)}
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
           onEnded={() => setPlaying(false)}
@@ -359,6 +419,7 @@ export default function RecordingPlayer(props: {
             if (!video) return;
             setVolume(video.volume);
             setMuted(video.muted);
+            writePlayerVolume({ volume: video.volume, muted: video.muted });
           }}
           onRateChange={() => video && setSpeed(video.playbackRate)}
           onError={() => setBroken(true)}
@@ -379,29 +440,24 @@ export default function RecordingPlayer(props: {
         </Show>
       </div>
 
-      <div class="select-none border-t border-lol-line bg-[#0b1230] px-4 pb-2.5 pt-1.5">
-        {/* Markers sit above the track, your side's and the enemy's alike, in two lanes */}
-        <div class="relative h-[44px]" data-testid="marker-row">
-          <For
-            each={placed()}
-            keyed={(p) => `${p.marker.kind}:${p.marker.side}:${p.marker.timeMs}`}
-          >
-            {(item, index) => (
-              <span
-                class="absolute -translate-x-1/2"
-                style={{ left: at(item().mediaMs), bottom: lanes()[index()] ? "20px" : "2px" }}
-                data-marker={item().marker.kind}
-              >
-                <TimelineMarker
-                  marker={item().marker}
-                  events={props.events}
-                  onSelect={() => seekTo(seekPointMs(item().mediaMs))}
-                  title={`Jump to ${formatGameTime(item().mediaMs)}`}
-                />
-              </span>
-            )}
-          </For>
-        </div>
+      <div
+        class={[
+          "select-none px-4 pb-2.5 pt-1.5 transition-opacity duration-300",
+          fullscreen()
+            ? "absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/60 to-transparent pt-10"
+            : "border-t border-lol-line bg-[#0b1230]",
+          fullscreen() && !controlsShown() && "pointer-events-none opacity-0",
+        ]}
+        data-testid="player-controls"
+      >
+        {/* The whole video's moments above its track */}
+        <MarkerPills
+          placed={placed()}
+          startMs={0}
+          endMs={duration()}
+          events={props.events}
+          onSeek={seekTo}
+        />
 
         <div
           ref={(el) => (track = el)}
@@ -437,15 +493,17 @@ export default function RecordingPlayer(props: {
               )}
             </For>
             <div class="absolute inset-y-0 left-0 bg-lol-gold" style={{ width: at(time()) }} />
-            <Show when={props.marking != null}>
-              <span
-                class="absolute inset-y-0 bg-lol-blue/80"
-                data-testid="clip-marking"
-                style={{
-                  left: at(Math.min(props.marking!, time())),
-                  width: `calc(${at(Math.max(props.marking!, time()))} - ${at(Math.min(props.marking!, time()))})`,
-                }}
-              />
+            <Show when={editRange()}>
+              {(range) => (
+                <span
+                  class="absolute inset-y-0 bg-lol-blue/80"
+                  data-testid="clip-marking"
+                  style={{
+                    left: at(range().startMs),
+                    width: `calc(${at(range().endMs)} - ${at(range().startMs)})`,
+                  }}
+                />
+              )}
             </Show>
           </div>
           <span
@@ -461,6 +519,28 @@ export default function RecordingPlayer(props: {
             </span>
           </Show>
         </div>
+
+        <Show when={editRange()}>
+          {(range) => (
+            <ClipEditor
+              placed={placed()}
+              events={props.events}
+              src={src()}
+              durationMs={duration()}
+              nowMs={time()}
+              range={range()}
+              onRange={setEditRange}
+              onPreview={(ms) => {
+                video?.pause();
+                seekTo(ms);
+              }}
+              onCancel={() => props.onCancelEdit?.()}
+              onCreate={(title) => props.onCreateClip?.(range(), title)}
+              suggestedTitle={props.clipTitle?.(range()) ?? "Untitled clip"}
+              busy={props.editBusy ?? false}
+            />
+          )}
+        </Show>
 
         <div class="mt-1.5 flex items-center gap-1">
           <ControlButton title={playing() ? "Pause" : "Play"} onClick={toggle}>
@@ -599,14 +679,14 @@ export default function RecordingPlayer(props: {
                     )}
                   </For>
                 </div>
-                <Show when={isFiltered(filter())}>
-                  <button
-                    onClick={() => setFilter(SHOW_ALL_MARKERS)}
-                    class="label w-full px-2 text-left text-[11px] hover:text-lol-gold"
-                  >
-                    Show all
-                  </button>
-                </Show>
+                {/* Always there, so the menu keeps its height as filters change */}
+                <button
+                  onClick={() => setFilter(SHOW_ALL_MARKERS)}
+                  disabled={!isFiltered(filter())}
+                  class="label w-full px-2 text-left text-[11px] enabled:hover:text-lol-gold disabled:opacity-40"
+                >
+                  Show all
+                </button>
               </div>
             )}
           </PopMenu>

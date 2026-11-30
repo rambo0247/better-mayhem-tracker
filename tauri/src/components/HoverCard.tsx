@@ -15,6 +15,8 @@ const MARGIN = 8;
 // Long enough that skimming a row of items doesn't flash six cards, short
 // enough that pausing on one feels immediate.
 const OPEN_DELAY_MS = 260;
+// Time to cross the gap from the trigger onto an interactive card
+const CLOSE_DELAY_MS = 200;
 
 type Position = { top: number; left: number };
 
@@ -27,6 +29,11 @@ export default function HoverCard(props: {
   content?: (() => JSX.Element) | null;
   children: JSX.Element;
   width?: number;
+  /**
+   * The card holds something to click: it stays open while the mouse moves
+   * from the trigger onto it, and closes once the mouse leaves both.
+   */
+  interactive?: boolean;
 }) {
   let trigger: HTMLSpanElement | undefined;
   let card: HTMLDivElement | undefined;
@@ -44,6 +51,7 @@ export default function HoverCard(props: {
   const show = () => {
     if (!props.content) return;
     cancel();
+    if (open()) return;
     timer = setTimeout(() => setOpen(true), OPEN_DELAY_MS);
   };
 
@@ -51,6 +59,14 @@ export default function HoverCard(props: {
     cancel();
     setOpen(false);
     setPos(null);
+  };
+
+  // Leaving the trigger or the card: an interactive card waits a moment, in
+  // case the mouse is on its way to the other
+  const leave = () => {
+    if (!props.interactive) return hide();
+    cancel();
+    timer = setTimeout(hide, CLOSE_DELAY_MS);
   };
 
   // Measured rather than guessed: the card's height depends on how much text
@@ -100,7 +116,7 @@ export default function HoverCard(props: {
         ref={(el) => (trigger = el)}
         class="contents"
         onMouseEnter={show}
-        onMouseLeave={hide}
+        onMouseLeave={leave}
         onPointerDown={hide}
       >
         {props.children}
@@ -119,7 +135,13 @@ export default function HoverCard(props: {
                 width: `${props.width ?? 300}px`,
                 visibility: pos() ? "visible" : "hidden",
               }}
-              class="menu fixed z-50 pointer-events-none max-w-80 px-3.5 py-2.5 text-[13px] leading-relaxed text-lol-text"
+              class={[
+                "menu fixed z-50 max-w-80 px-3.5 py-2.5 text-[13px] leading-relaxed text-lol-text",
+                !props.interactive && "pointer-events-none",
+              ]}
+              onMouseEnter={cancel}
+              onMouseLeave={leave}
+              onClick={hide}
             >
               {content()()}
             </div>

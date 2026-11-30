@@ -53,6 +53,7 @@ const recording = {
   height: 1080,
   fps: 60,
   createdAt: 1,
+  hasCover: true,
 };
 
 const game = (over: Partial<RecordedGame> = {}): RecordedGame => ({
@@ -214,6 +215,62 @@ describe("markers on the track", () => {
     expect(adjacentSeekMs(placed, 400_000, 1)).toBeNull();
   });
 
+  test("a fight's markers share a pill, one entry per kind and side", () => {
+    const at = (seq: number, ms: number, killer = me, victim = foe) => ({
+      marker: buildMarkers([kill(seq, ms / 1000, killer, victim)])[0]!,
+      mediaMs: ms,
+    });
+    // Two fights: 10-17 s and 60 s. A 10-minute video on a 1000 px row has room
+    const placed = [at(1, 10_000), at(2, 14_000), at(3, 17_000, foe, me), at(4, 60_000)];
+    const groups = lib.layoutMarkers(placed, 1000, 600_000);
+    expect(groups.map((g) => [g.mediaMs, g.endMs])).toEqual([
+      [10_000, 17_000],
+      [60_000, 60_000],
+    ]);
+    // My two kills fold into one entry with both events; the death is its own
+    expect(groups[0]!.entries.map((e) => [e.marker.kind, e.marker.events.length])).toEqual([
+      ["kill", 2],
+      ["death", 1],
+    ]);
+    // A pill sits at its first moment, or just past the pill before it:
+    // the first, two entries wide, ends a little past the second's 100 px
+    const firstEnd = 10_000 / 600 + lib.pillWidth(2) + 4;
+    expect(groups.map((g) => g.x)).toEqual([10_000 / 600, Math.max(100, firstEnd)]);
+    // The input is left as it was
+    expect(placed[0]!.marker.events).toHaveLength(1);
+  });
+
+  test("pills never cover each other, and merge only when the row can't hold them", () => {
+    const at = (seq: number, ms: number) => ({
+      marker: buildMarkers([kill(seq, ms / 1000)])[0]!,
+      mediaMs: ms,
+    });
+    // Five fights 10 s apart, each pill 46 px, at 1 px per second
+    const placed = [10, 20, 30, 40, 50].map((s, i) => at(i + 1, s * 1000));
+    const wide = lib.layoutMarkers(placed, 600, 600_000);
+    expect(wide).toHaveLength(5);
+    for (let i = 1; i < wide.length; i++) {
+      expect(wide[i]!.x!).toBeGreaterThanOrEqual(wide[i - 1]!.x! + lib.pillWidth(1) + 4);
+    }
+    // 120 px holds only two pills: the closest neighbours merge until it fits
+    const narrow = lib.layoutMarkers(placed, 120, 600_000);
+    expect(narrow.length).toBeLessThanOrEqual(2);
+    expect(narrow.flatMap((g) => g.entries).reduce((n, e) => n + e.marker.events.length, 0)).toBe(
+      5,
+    );
+    // The last pill stays inside the row
+    const last = narrow[narrow.length - 1]!;
+    expect(last.x! + lib.pillWidth(last.entries.length)).toBeLessThanOrEqual(120);
+  });
+
+  test("before the row is measured every marker is its own pill, placed by time", () => {
+    const placed = placeMarkers(markers, recordingSource(recording));
+    expect(lib.layoutMarkers(placed, 0, 600_000).map((g) => [g.mediaMs, g.x])).toEqual([
+      [120_000, undefined],
+      [320_000, undefined],
+    ]);
+  });
+
   test("a recording's clips are spans of its track", () => {
     const spans = clipSpans(
       [
@@ -328,4 +385,19 @@ test("a highlight reel plays on its own and draws no game markers", () => {
     },
   ]);
   expect(lib.placeMarkers(markers, { ...source, videoOffsetMs: 0 })).toEqual([]);
+});
+
+describe("a full game's cover", () => {
+  const withRecording = game({ recording });
+  test("is taken in the middle of the stretch with the most kills", () => {
+    // One kill at 1:00, then three within 20 s from 5:00 (video clock +20 s)
+    const events = [kill(1, 60), kill(2, 300), kill(3, 305), kill(4, 316)];
+    expect(lib.coverMs(withRecording, events)).toBe(328_000);
+  });
+
+  test("is halfway through a game without kills", () => {
+    expect(lib.coverMs(withRecording, [])).toBe(300_000);
+    // Kills past the video's end don't count
+    expect(lib.coverMs(withRecording, [kill(1, 900)])).toBe(300_000);
+  });
 });

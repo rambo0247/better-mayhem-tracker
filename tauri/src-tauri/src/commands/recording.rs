@@ -14,7 +14,7 @@ use crate::dialogs::OpenDialog;
 use crate::js_arg::{Js, JsValue};
 use crate::paths::Paths;
 use crate::recording::capture::{
-    Capabilities, MicDevice, PermissionState, Recorder, platform_recorder, unsupported_recorder,
+    AudioDevice, Capabilities, PermissionState, Recorder, platform_recorder, unsupported_recorder,
 };
 use crate::recording::editing;
 use crate::recording::events::{self, GameEvent};
@@ -65,9 +65,10 @@ fn grant(kind: &Js<String>) -> CommandResult<Grant> {
     match kind.value().and_then(JsValue::as_json) {
         Some(serde_json::Value::String(text)) if text == "screen" => Ok(Grant::Screen),
         Some(serde_json::Value::String(text)) if text == "microphone" => Ok(Grant::Microphone),
+        Some(serde_json::Value::String(text)) if text == "keyboard" => Ok(Grant::Keyboard),
         _ => Err(CommandError::named(
             "TypeError",
-            "kind is screen or microphone",
+            "kind is screen, microphone or keyboard",
         )),
     }
 }
@@ -90,15 +91,19 @@ pub async fn get_game_events<R: Runtime>(
 pub async fn get_recording_capabilities<R: Runtime>(ctx: Ctx<R>) -> CommandResult<Capabilities> {
     let recorder = recording(&ctx)?;
     let mut caps = ctx.blocking(move || Ok(recorder.capabilities())).await?;
-    let (screen_asked, mic_asked) = (asked(&ctx, Grant::Screen), asked(&ctx, Grant::Microphone));
-    let (screen, microphone) = (caps.screen, caps.microphone);
-    (caps.screen, caps.microphone) = db::run(&ctx, move |conn| {
+    let asked_now = [Grant::Screen, Grant::Microphone, Grant::Keyboard].map(|g| asked(&ctx, g));
+    let raw = (caps.screen, caps.microphone, caps.keyboard);
+    (caps.screen, caps.microphone, caps.keyboard) = db::run(&ctx, move |conn| {
         Ok((
-            permissions::observe(conn, Grant::Screen, screen, screen_asked)?,
-            permissions::observe(conn, Grant::Microphone, microphone, mic_asked)?,
+            permissions::observe(conn, Grant::Screen, raw.0, asked_now[0])?,
+            permissions::observe(conn, Grant::Microphone, raw.1, asked_now[1])?,
+            permissions::observe(conn, Grant::Keyboard, raw.2, asked_now[2])?,
         ))
     })
     .await?;
+    if caps.keyboard == PermissionState::Granted {
+        listen_for_bookmarks(&ctx).await?;
+    }
     Ok(caps)
 }
 
@@ -114,6 +119,7 @@ pub async fn request_recording_permission<R: Runtime>(
             Ok(match grant {
                 Grant::Screen => recorder.request_screen_permission(),
                 Grant::Microphone => recorder.request_microphone_permission(),
+                Grant::Keyboard => recorder.request_keyboard_permission(),
             })
         })
         .await?;
@@ -124,11 +130,26 @@ pub async fn request_recording_permission<R: Runtime>(
     if asked_now && let Some(state) = ctx.app.try_state::<Recording>() {
         state.asked.mark(grant);
     }
-    db::run(&ctx, move |conn| {
+    let state = db::run(&ctx, move |conn| {
         permissions::remember_asked(conn, grant)?;
         permissions::observe(conn, grant, raw, asked_now)
     })
-    .await
+    .await?;
+    if grant == Grant::Keyboard && raw == PermissionState::Granted {
+        listen_for_bookmarks(&ctx).await?;
+    }
+    Ok(state)
+}
+
+/// Moves the bookmark key onto the keyboard listener once Input Monitoring
+/// is allowed, which takes effect without a restart.
+async fn listen_for_bookmarks<R: Runtime>(ctx: &Ctx<R>) -> CommandResult<()> {
+    if crate::recording::hotkey::listening() {
+        return Ok(());
+    }
+    let settings = db::run(ctx, RecordingSettings::load).await?;
+    crate::recording::hotkey::apply(&ctx.app, &settings);
+    Ok(())
 }
 
 /// The OS's privacy pane for the grant.
@@ -144,14 +165,24 @@ pub async fn open_permission_settings<R: Runtime>(
         (Grant::Microphone, false) => {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
         }
+        (Grant::Keyboard, false) => {
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+        }
     };
     ctx.app.state::<Effects>().open_settings_pane(url);
     Ok(())
 }
 
-pub async fn get_mic_devices<R: Runtime>(ctx: Ctx<R>) -> CommandResult<Vec<MicDevice>> {
+pub async fn get_mic_devices<R: Runtime>(ctx: Ctx<R>) -> CommandResult<Vec<AudioDevice>> {
     let recorder = recording(&ctx)?;
     ctx.blocking(move || Ok(recorder.mic_devices())).await
+}
+
+/// Output devices desktop audio can be taken from (Windows); empty on macOS,
+/// which records the whole system mix.
+pub async fn get_output_devices<R: Runtime>(ctx: Ctx<R>) -> CommandResult<Vec<AudioDevice>> {
+    let recorder = recording(&ctx)?;
+    ctx.blocking(move || Ok(recorder.output_devices())).await
 }
 
 fn folder_of<R: Runtime>(
@@ -277,15 +308,26 @@ pub async fn reveal_media<R: Runtime>(
     Ok(())
 }
 
-/// Keeps a frame the page drew from a clip as its thumbnail: a base64 JPEG,
-/// written beside the clip.
-pub async fn save_clip_thumbnail<R: Runtime>(
+/// Keeps a frame the page drew as a clip's thumbnail or a full game's cover:
+/// a base64 JPEG, written beside the video.
+pub async fn save_thumbnail<R: Runtime>(
     ctx: Ctx<R>,
-    clip_id: Js<i64>,
+    kind: Js<String>,
+    id: Js<i64>,
     jpeg_base64: Js<String>,
 ) -> CommandResult<()> {
     use base64::Engine;
-    let clip_id = whole(&clip_id)?;
+    let id = whole(&id)?;
+    let clip = match text(&kind).as_str() {
+        "clip" => true,
+        "recording" => false,
+        _ => {
+            return Err(CommandError::named(
+                "TypeError",
+                "kind is clip or recording",
+            ));
+        }
+    };
     let encoded = text(&jpeg_base64);
     let encoded = encoded.rsplit(',').next().unwrap_or_default().to_owned();
     let bytes = base64::engine::general_purpose::STANDARD
@@ -295,14 +337,19 @@ pub async fn save_clip_thumbnail<R: Runtime>(
         return Err(CommandError::thrown("not a JPEG"));
     }
     db::run(&ctx, move |conn| {
-        let Some(clip) = Media::Clip(clip_id).file(conn)? else {
+        let video = if clip {
+            Media::Clip(id)
+        } else {
+            Media::Recording(id)
+        };
+        let Some(video) = video.file(conn)? else {
             return Ok(());
         };
-        let thumb = clip.with_extension("jpg");
-        if std::fs::write(&thumb, &bytes).is_ok() {
+        let image = library::jpeg_beside(&video);
+        if std::fs::write(&image, &bytes).is_ok() && clip {
             conn.execute(
                 "UPDATE clips SET thumbnail_path = ? WHERE id = ?",
-                rusqlite::params![thumb.display().to_string(), clip_id],
+                rusqlite::params![image.display().to_string(), id],
             )?;
         }
         Ok(())

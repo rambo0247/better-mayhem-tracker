@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { EventActor, GameEvent } from "../bindings";
-import { assignLanes, buildMarkers, formatGameTime, largestStreak, markerOf } from "./gameEvents";
+import { buildMarkers, clipTitleFor, formatGameTime, largestStreak, markerOf } from "./gameEvents";
 
 const actor = (name: string, side: EventActor["side"], championId: number | null = 1) => ({
   name,
@@ -109,8 +109,31 @@ test("formatGameTime", () => {
   expect(formatGameTime(-5)).toBe("0:00");
 });
 
-test("assignLanes lifts a marker that would cover its neighbour", () => {
-  const at = (seconds: number) => buildMarkers([kill(seconds, me, foe)])[0]!;
-  const markers = [at(100), at(105), at(108), at(200), at(201), at(202)];
-  expect(assignLanes(markers, 10_000)).toEqual([0, 1, 0, 0, 1, 0]);
+describe("a new clip's title", () => {
+  const names: Record<number, string> = { 103: "Akali", 22: "Ashe", 238: "Zed" };
+  const title = (events: GameEvent[], from = 0, to = 60) =>
+    clipTitleFor(events, from * 1000, to * 1000, (id) => names[id] ?? "");
+
+  test("names my best multikill, then my team's ace", () => {
+    const streak = event("Multikill", 12, { killer: me, detail: { KillStreak: 3 } });
+    expect(title([kill(10, me, foe), kill(11, me, foe), kill(12, me, foe), streak])).toBe(
+      "Triple kill",
+    );
+    const ace = event("Ace", 20, { killer: friend, detail: { acingSide: "ally" } });
+    expect(title([kill(20, friend, foe), ace])).toBe("Ace");
+  });
+
+  test("names my kills, a teamfight, then my death", () => {
+    expect(title([kill(10, me, foe)])).toBe("Killed Zed");
+    expect(title([kill(10, me, foe), kill(30, me, foe)])).toBe("2 kills");
+    const fight = [kill(10, friend, foe), kill(11, foe, friend), kill(12, foe, friend)];
+    expect(title([...fight, kill(13, friend, foe)])).toBe("Teamfight");
+    expect(title([kill(10, foe, me)])).toBe("Killed by Zed");
+    expect(title(fight)).toBe("Fight");
+  });
+
+  test("looks only inside the clip, and falls back to a bookmark or no name", () => {
+    expect(title([kill(90, me, foe)])).toBe("Untitled clip");
+    expect(title([event("Bookmark", 5)])).toBe("Bookmark");
+  });
 });

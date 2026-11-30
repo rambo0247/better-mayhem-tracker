@@ -15,7 +15,7 @@ mod video;
 use std::sync::Arc;
 
 use crate::recording::capture::{
-    AacEncoder, ActiveCapture, Capabilities, CaptureError, MicDevice, PermissionState, Recorder,
+    AacEncoder, ActiveCapture, AudioDevice, Capabilities, CaptureError, PermissionState, Recorder,
     StartRequest, WindowInfo,
 };
 
@@ -34,12 +34,12 @@ impl Recorder for WindowsRecorder {
         let video = video::Video::start(
             &request.window,
             request.quality,
+            request.size,
             request.t0,
             request.sink,
             request.on_event.clone(),
         )?;
-        let audio =
-            audio::AudioSources::start(request.window.pid, request.audio, &request.on_event);
+        let audio = audio::AudioSources::start(request.audio, &request.on_event);
         Ok(Box::new(WindowsCapture { video, audio }))
     }
 
@@ -62,8 +62,12 @@ impl Recorder for WindowsRecorder {
         system::microphone_state()
     }
 
-    fn mic_devices(&self) -> Vec<MicDevice> {
+    fn mic_devices(&self) -> Vec<AudioDevice> {
         system::mic_devices()
+    }
+
+    fn output_devices(&self) -> Vec<AudioDevice> {
+        system::output_devices()
     }
 }
 

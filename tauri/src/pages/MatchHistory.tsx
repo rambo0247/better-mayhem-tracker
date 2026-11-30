@@ -1194,130 +1194,143 @@ function GameRow(props: {
         props.expanded ? "border-lol-border bg-lol-card" : "border-lol-line bg-lol-card/80",
       ]}
     >
-      {/* Beside the row's button, not inside it, over the quiet space left of the chevron */}
-      <MediaButton gameId={props.match.game_id} class="absolute right-[2.6rem] top-1/2 z-10 mt-1" />
-      <button
-        onClick={() => props.onToggle()}
-        onContextMenu={(e) => props.onContextMenu(e)}
-        aria-expanded={props.expanded ? "true" : "false"}
-        data-match-row
-        class="group relative flex w-full items-center justify-between gap-4 py-2.5 pl-5 pr-4 text-left transition-colors hover:bg-white/[0.025] @max-[1080px]:gap-3"
-      >
-        <span class={["absolute inset-y-0 left-0 w-[3px]", edge()]} />
-        <span
-          class={[
-            "pointer-events-none absolute inset-y-0 left-0 w-[45%] bg-gradient-to-r to-transparent",
-            tint(),
-          ]}
+      {/* The header row alone, so the camera stays beside it when the card opens */}
+      <div class="relative">
+        {/* Beside the row's button, not inside it, over the quiet space left of the chevron */}
+        <MediaButton
+          gameId={props.match.game_id}
+          class="absolute right-[2.6rem] top-1/2 z-10 mt-1"
         />
-
-        {/* Result and when */}
-        <div class="relative w-[68px] shrink-0">
-          <div
+        <button
+          onClick={() => props.onToggle()}
+          onContextMenu={(e) => props.onContextMenu(e)}
+          aria-expanded={props.expanded ? "true" : "false"}
+          data-match-row
+          class="group relative flex w-full items-center justify-between gap-4 py-2.5 pl-5 pr-4 text-left transition-colors hover:bg-white/[0.025] @max-[1080px]:gap-3"
+        >
+          <span class={["absolute inset-y-0 left-0 w-[3px]", edge()]} />
+          <span
             class={[
-              "slant-sm inline-block px-2 font-display text-[13px] font-extrabold italic leading-5 tracking-[0.08em]",
-              tag(),
+              "pointer-events-none absolute inset-y-0 left-0 w-[45%] bg-gradient-to-r to-transparent",
+              tint(),
             ]}
-          >
-            {isRemake() ? "REMAKE" : isWin() ? "VICTORY" : "DEFEAT"}
+          />
+
+          {/* Result and when */}
+          <div class="relative w-[68px] shrink-0">
+            <div
+              class={[
+                "slant-sm inline-block px-2 font-display text-[13px] font-extrabold italic leading-5 tracking-[0.08em]",
+                tag(),
+              ]}
+            >
+              {isRemake() ? "REMAKE" : isWin() ? "VICTORY" : "DEFEAT"}
+            </div>
+            <div class="font-num mt-1 flex items-center gap-1 text-[13px] text-lol-text">
+              {formatDuration(props.match.game_duration)}
+              <Show when={props.match.favorite}>
+                <StarIcon
+                  class="h-3 w-3 text-amber-400"
+                  fill="currentColor"
+                  aria-label="Favorite"
+                />
+              </Show>
+            </div>
           </div>
-          <div class="font-num mt-1 flex items-center gap-1 text-[13px] text-lol-text">
-            {formatDuration(props.match.game_duration)}
-            <Show when={props.match.favorite}>
-              <StarIcon class="h-3 w-3 text-amber-400" fill="currentColor" aria-label="Favorite" />
-            </Show>
+
+          {/* Champion */}
+          <div class="relative flex w-[176px] shrink-0 items-center gap-2.5">
+            <ChampionIcon championId={props.match.champion_id} size={46} />
+            {/* Two 22px spells and the 2px gap match the portrait's height */}
+            <div class="flex shrink-0 flex-col gap-0.5">
+              <SummonerSpellIcon spellId={props.match.spell1} size={22} />
+              <SummonerSpellIcon spellId={props.match.spell2} size={22} />
+            </div>
+            <div class="min-w-0 truncate font-display text-[17px] font-semibold text-lol-text-bright">
+              {getChampionName(props.champData, props.match.champion_id)}
+            </div>
           </div>
-        </div>
 
-        {/* Champion */}
-        <div class="relative flex w-[176px] shrink-0 items-center gap-2.5">
-          <ChampionIcon championId={props.match.champion_id} size={46} />
-          {/* Two 22px spells and the 2px gap match the portrait's height */}
-          <div class="flex shrink-0 flex-col gap-0.5">
-            <SummonerSpellIcon spellId={props.match.spell1} size={22} />
-            <SummonerSpellIcon spellId={props.match.spell2} size={22} />
+          {/* KDA */}
+          <div class="relative w-[104px] shrink-0">
+            <div class="font-num text-[19px] font-semibold leading-tight text-lol-text-bright">
+              <Kda
+                kills={props.match.kills}
+                deaths={props.match.deaths}
+                assists={props.match.assists}
+              />
+            </div>
+            <div
+              class={[
+                "font-num text-[13px] font-semibold",
+                kdaHighlight(props.match.kills, props.match.deaths, props.match.assists),
+              ]}
+            >
+              {kda()} <span class="text-[11px] tracking-[0.08em]">KDA</span>
+            </div>
           </div>
-          <div class="min-w-0 truncate font-display text-[17px] font-semibold text-lol-text-bright">
-            {getChampionName(props.champData, props.match.champion_id)}
+
+          {/* Score — a remake is scored by nothing, so it shows none */}
+          <ScoreCell
+            score={isRemake() ? null : props.match.score}
+            badge={props.match.score_badge}
+          />
+
+          {/* Stat bars */}
+          <StatBars
+            damage={props.match.total_damage_dealt}
+            taken={props.match.total_damage_taken}
+            heal={props.match.total_heal}
+            max={{
+              dmg: props.match.game_max_dmg,
+              taken: props.match.game_max_taken,
+              heal: props.match.game_max_heal,
+            }}
+            class="w-[180px] @max-[1080px]:w-[128px]"
+          />
+
+          {/* Augments – reserve 3 columns so mixed-queue lists stay aligned */}
+          <div class="w-[78px] shrink-0">
+            <AugmentGrid augmentIds={augmentIds()} patch={props.match.game_version} />
           </div>
-        </div>
 
-        {/* KDA */}
-        <div class="relative w-[104px] shrink-0">
-          <div class="font-num text-[19px] font-semibold leading-tight text-lol-text-bright">
-            <Kda
-              kills={props.match.kills}
-              deaths={props.match.deaths}
-              assists={props.match.assists}
-            />
+          {/* Items – 3x2 grid, no trinket (slot 6) */}
+          <div class="grid shrink-0 grid-cols-3 gap-[3px]">
+            <For each={itemIds()} keyed={false}>
+              {(itemId) => (
+                <ItemIcon itemId={itemId() ?? 0} size={24} patch={props.match.game_version} />
+              )}
+            </For>
           </div>
-          <div
-            class={[
-              "font-num text-[13px] font-semibold",
-              kdaHighlight(props.match.kills, props.match.deaths, props.match.assists),
-            ]}
-          >
-            {kda()} <span class="text-[11px] tracking-[0.08em]">KDA</span>
-          </div>
-        </div>
 
-        {/* Score — a remake is scored by nothing, so it shows none */}
-        <ScoreCell score={isRemake() ? null : props.match.score} badge={props.match.score_badge} />
-
-        {/* Stat bars */}
-        <StatBars
-          damage={props.match.total_damage_dealt}
-          taken={props.match.total_damage_taken}
-          heal={props.match.total_heal}
-          max={{
-            dmg: props.match.game_max_dmg,
-            taken: props.match.game_max_taken,
-            heal: props.match.game_max_heal,
-          }}
-          class="w-[180px] @max-[1080px]:w-[128px]"
-        />
-
-        {/* Augments – reserve 3 columns so mixed-queue lists stay aligned */}
-        <div class="w-[78px] shrink-0">
-          <AugmentGrid augmentIds={augmentIds()} patch={props.match.game_version} />
-        </div>
-
-        {/* Items – 3x2 grid, no trinket (slot 6) */}
-        <div class="grid shrink-0 grid-cols-3 gap-[3px]">
-          <For each={itemIds()} keyed={false}>
-            {(itemId) => (
-              <ItemIcon itemId={itemId() ?? 0} size={24} patch={props.match.game_version} />
-            )}
-          </For>
-        </div>
-
-        {/* Initials, the same compact chips every table uses, each spelled out
+          {/* Initials, the same compact chips every table uses, each spelled out
             in its tooltip. A fixed width like every column here, so the row's
             spare room is shared between the columns instead of pooling. */}
-        <div class="w-[104px] shrink-0 @max-[1080px]:w-[76px]">
-          <MultikillBadge
-            doubles={props.match.double_kills}
-            triples={props.match.triple_kills}
-            quadras={props.match.quadra_kills}
-            pentas={props.match.penta_kills}
-            compact
-          />
-        </div>
-        <div class="w-[60px] shrink-0 text-right">
-          <div
-            class="w-fit ml-auto text-[13px] font-medium text-lol-text-bright/85"
-            title={formatDateTime(props.match.game_creation)}
-          >
-            {formatTimeAgo(props.match.game_creation)}
+          <div class="w-[104px] shrink-0 @max-[1080px]:w-[76px]">
+            <MultikillBadge
+              doubles={props.match.double_kills}
+              triples={props.match.triple_kills}
+              quadras={props.match.quadra_kills}
+              pentas={props.match.penta_kills}
+              compact
+            />
           </div>
-          <ChevronDownIcon
-            class={[
-              "ml-auto mt-1 h-4 w-4 text-lol-text/80 transition-transform group-hover:text-lol-text-bright",
-              { "rotate-180 text-lol-gold": props.expanded },
-            ]}
-          />
-        </div>
-      </button>
+          <div class="w-[60px] shrink-0 text-right">
+            <div
+              class="w-fit ml-auto text-[13px] font-medium text-lol-text-bright/85"
+              title={formatDateTime(props.match.game_creation)}
+            >
+              {formatTimeAgo(props.match.game_creation)}
+            </div>
+            <ChevronDownIcon
+              class={[
+                "ml-auto mt-1 h-4 w-4 text-lol-text/80 transition-transform group-hover:text-lol-text-bright",
+                { "rotate-180 text-lol-gold": props.expanded },
+              ]}
+            />
+          </div>
+        </button>
+      </div>
 
       <Show when={props.expanded}>
         <div class="overflow-x-auto border-t border-lol-line bg-black/20 p-4">

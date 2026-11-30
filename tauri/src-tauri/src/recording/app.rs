@@ -43,7 +43,8 @@ impl<R: Runtime> RecordingEnv for AppRecording<R> {
 
     fn live_game_id(&self) -> Option<i64> {
         let sync = self.0.try_state::<crate::lcu::sync::LcuSync>()?;
-        let id = sync.lcu.live_game_ref()?.game_id;
+        // Called from the recording thread, so asking the client may block
+        let id = sync.lcu.live_game_ref_or_fetch()?.game_id;
         (id > 0.0 && id.fract() == 0.0).then_some(id as i64)
     }
 

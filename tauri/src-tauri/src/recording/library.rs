@@ -1,7 +1,7 @@
 //! The recordings and clips the app keeps, as the Recordings page, the
 //! viewer and the match rows read them, and the changes they make.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,8 @@ pub struct RecordingInfo {
     pub height: i64,
     pub fps: i64,
     pub created_at: i64,
+    /// A cover frame has been saved beside the video
+    pub has_cover: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -103,11 +105,17 @@ fn recording(row: &rusqlite::Row<'_>) -> rusqlite::Result<RecordingInfo> {
         height: row.get(6)?,
         fps: row.get(7)?,
         created_at: row.get(8)?,
+        has_cover: jpeg_beside(Path::new(&row.get::<_, String>(9)?)).exists(),
     })
 }
 
 const RECORDING_COLUMNS: &str =
-    "id, game_id, video_offset_ms, duration_ms, size_bytes, width, height, fps, created_at";
+    "id, game_id, video_offset_ms, duration_ms, size_bytes, width, height, fps, created_at, path";
+
+/// A video's cover or thumbnail: a JPEG beside it.
+pub fn jpeg_beside(video: &Path) -> PathBuf {
+    video.with_extension("jpg")
+}
 
 /// One game's media.
 pub fn game_media(conn: &Connection, game_id: i64) -> rusqlite::Result<RecordedGame> {
@@ -237,6 +245,8 @@ pub enum Media {
     Clip(i64),
     Recording(i64),
     Thumbnail(i64),
+    /// A full game's cover, by its recording's id
+    Cover(i64),
 }
 
 impl Media {
@@ -253,6 +263,7 @@ impl Media {
             "clip" => Some(Self::Clip(id)),
             "recording" => Some(Self::Recording(id)),
             "thumb" => Some(Self::Thumbnail(id)),
+            "cover" => Some(Self::Cover(id)),
             _ => None,
         }
     }
@@ -262,6 +273,11 @@ impl Media {
             Self::Clip(id) => ("SELECT path FROM clips WHERE id = ?", id),
             Self::Recording(id) => ("SELECT path FROM recordings WHERE id = ?", id),
             Self::Thumbnail(id) => ("SELECT thumbnail_path FROM clips WHERE id = ?", id),
+            Self::Cover(id) => {
+                return Ok(Self::Recording(id)
+                    .file(conn)?
+                    .map(|video| jpeg_beside(&video)));
+            }
         };
         Ok(conn
             .query_row(sql, [id], |r| r.get::<_, Option<String>>(0))
@@ -272,7 +288,7 @@ impl Media {
 
     pub fn content_type(self) -> &'static str {
         match self {
-            Self::Thumbnail(_) => "image/jpeg",
+            Self::Thumbnail(_) | Self::Cover(_) => "image/jpeg",
             _ => "video/mp4",
         }
     }
@@ -321,6 +337,10 @@ mod tests {
         assert_eq!(
             Media::parse(None, "/media/thumb/9"),
             Some(Media::Thumbnail(9))
+        );
+        assert_eq!(
+            Media::parse(Some("media"), "/cover/4"),
+            Some(Media::Cover(4))
         );
         assert_eq!(Media::parse(Some("game-data"), "/clip/1"), None);
         assert_eq!(Media::parse(Some("media"), "/clip/x"), None);

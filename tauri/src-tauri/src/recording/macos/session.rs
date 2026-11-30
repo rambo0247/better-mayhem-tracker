@@ -1,6 +1,6 @@
-//! One recording: the game window's stream into the H.264 encoder, the game's
-//! and Discord's audio streams, the microphone, and a thread that watches the
-//! window and Discord.
+//! One recording: the game window's stream into the H.264 encoder, the
+//! system's audio, the microphone, and a thread that watches the window and
+//! the microphone.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -15,8 +15,7 @@ use objc2_core_media::{CMClock, CMSampleBuffer, CMTime, CMTimeFlags};
 use objc2_core_video::kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
 use objc2_foundation::NSArray;
 use objc2_screen_capture_kit::{
-    SCContentFilter, SCRunningApplication, SCShareableContent, SCStreamConfiguration,
-    SCStreamOutputType,
+    SCContentFilter, SCShareableContent, SCStreamConfiguration, SCStreamOutputType,
 };
 
 use super::audio::{self, Mic};
@@ -25,12 +24,9 @@ use super::video::{VideoEncoder, attachments};
 use super::windows;
 use crate::recording::capture::{
     ActiveCapture, AudioInput, CHANNELS, CaptureError, CaptureEvent, SAMPLE_RATE, StartRequest,
-    output_size,
 };
 
-const DISCORD_BUNDLE_PREFIX: &str = "com.hnc.Discord";
 const WATCH_EVERY: Duration = Duration::from_secs(1);
-const DISCORD_EVERY: u32 = 5;
 /// SCFrameStatusComplete: a frame with new content
 const FRAME_COMPLETE: i64 = 0;
 
@@ -92,7 +88,7 @@ pub struct Capture {
     shared: Arc<Shared>,
     encoder: Arc<Mutex<VideoEncoder>>,
     window: Option<Stream>,
-    game_audio: Option<Stream>,
+    desktop_audio: Option<Stream>,
     watch: Option<Watch>,
     stopped: bool,
 }
@@ -123,10 +119,10 @@ fn is_new_frame(sample: &CMSampleBuffer) -> bool {
         .is_none_or(|status| status == FRAME_COMPLETE)
 }
 
-/// A stream of only `apps`' audio, with the smallest video SCK allows.
-fn start_app_audio(
+/// Desktop audio: everything the system plays but this app's own sound, as
+/// a display stream of every app with the smallest video SCK allows.
+fn start_desktop_audio(
     content: &SCShareableContent,
-    apps: &[Retained<SCRunningApplication>],
     input: AudioInput,
     label: &'static str,
     on_event: OnEvent,
@@ -140,13 +136,12 @@ fn start_app_audio(
             .map(Retained::from)
     }
     .ok_or_else(|| CaptureError("No display to attach audio capture to".into()))?;
-    let apps = NSArray::from_retained_slice(apps);
     // SAFETY: the filter and configuration are built as ScreenCaptureKit documents
     let (filter, config) = unsafe {
-        let filter = SCContentFilter::initWithDisplay_includingApplications_exceptingWindows(
+        let filter = SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
             SCContentFilter::alloc(),
             &display,
-            &apps,
+            &NSArray::new(),
             &NSArray::new(),
         );
         let config = config();
@@ -182,78 +177,11 @@ fn start_app_audio(
     )
 }
 
-/// Keeps Discord's audio attached while it runs, across restarts.
-struct Discord {
-    input: AudioInput,
-    on_event: OnEvent,
-    attached: Option<(Vec<i32>, Stream, Arc<AtomicBool>)>,
-}
-
-impl Discord {
-    fn refresh(&mut self) {
-        let Ok(content) = shareable_content() else {
-            return;
-        };
-        // SAFETY: plain reads of the shareable content
-        let apps: Vec<Retained<SCRunningApplication>> = unsafe { content.applications() }
-            .iter()
-            .filter(|app| {
-                unsafe { app.bundleIdentifier() }
-                    .to_string()
-                    .starts_with(DISCORD_BUNDLE_PREFIX)
-            })
-            .collect();
-        // SAFETY: as above
-        let mut pids: Vec<i32> = apps.iter().map(|app| unsafe { app.processID() }).collect();
-        pids.sort_unstable();
-        if let Some((current, _, alive)) = &self.attached
-            && *current == pids
-            && alive.load(Ordering::SeqCst)
-        {
-            return;
-        }
-        self.detach();
-        if pids.is_empty() {
-            return;
-        }
-        let alive = Arc::new(AtomicBool::new(true));
-        let ended = alive.clone();
-        let stream = start_app_audio(
-            &content,
-            &apps,
-            self.input.clone(),
-            "Discord audio",
-            self.on_event.clone(),
-            Box::new(move |_| ended.store(false, Ordering::SeqCst)),
-        );
-        if let Ok(stream) = stream {
-            self.attached = Some((pids, stream, alive));
-        }
-    }
-
-    fn detach(&mut self) {
-        if let Some((_, stream, _)) = self.attached.take() {
-            stream.stop();
-        }
-    }
-}
-
-/// Watches the window and the microphone every second and Discord every five,
-/// until told to stop, then lets go of what it owns.
-fn watch(
-    shared: Arc<Shared>,
-    window_id: u32,
-    mic: Option<Mic>,
-    mut discord: Option<Discord>,
-    stop: mpsc::Receiver<()>,
-) {
+/// Watches the window and the microphone every second until told to stop,
+/// then lets go of the microphone.
+fn watch(shared: Arc<Shared>, window_id: u32, mic: Option<Mic>, stop: mpsc::Receiver<()>) {
     let mut mic_lost = false;
-    if let Some(discord) = &mut discord {
-        discord.refresh();
-    }
-    let mut tick = 0u32;
     while let Err(RecvTimeoutError::Timeout) = stop.recv_timeout(WATCH_EVERY) {
-        tick += 1;
         if !windows::exists(window_id) {
             shared.window_closed();
         }
@@ -264,17 +192,9 @@ fn watch(
             mic_lost = true;
             (shared.on_event)(CaptureEvent::SourceLost("microphone: unplugged".into()));
         }
-        if tick.is_multiple_of(DISCORD_EVERY)
-            && let Some(discord) = &mut discord
-        {
-            discord.refresh();
-        }
     }
     if let Some(mic) = &mic {
         mic.stop();
-    }
-    if let Some(discord) = &mut discord {
-        discord.detach();
     }
 }
 
@@ -282,6 +202,7 @@ pub fn start(request: StartRequest) -> Result<Box<dyn ActiveCapture>, CaptureErr
     let StartRequest {
         window,
         quality,
+        size,
         t0,
         sink,
         audio,
@@ -295,7 +216,7 @@ pub fn start(request: StartRequest) -> Result<Box<dyn ActiveCapture>, CaptureErr
         .find(|w| unsafe { w.windowID() } == window_id)
         .ok_or_else(|| CaptureError("The game window is gone".into()))?;
 
-    let (width, height) = output_size((window.width, window.height), quality);
+    let (width, height) = size;
     let encoder = Arc::new(Mutex::new(VideoEncoder::new(
         width,
         height,
@@ -383,28 +304,20 @@ pub fn start(request: StartRequest) -> Result<Box<dyn ActiveCapture>, CaptureErr
     };
     let window_stream = Stream::start(&filter, &config, &[SCStreamOutputType::Screen], callbacks)?;
 
-    // The game's audio: the app that owns the window
-    let game_audio = audio.game.and_then(|input| {
-        // SAFETY: plain reads of the shareable content
-        let app = unsafe { content.applications() }
-            .iter()
-            .find(|a| unsafe { a.processID() } == window.pid as i32);
-        let lost =
-            |why: String| (shared.on_event)(CaptureEvent::SourceLost(format!("game audio: {why}")));
-        let Some(app) = app else {
-            lost("the game's app was not found".into());
-            return None;
+    // Desktop audio: the whole system mix; macOS has no output device to pick
+    let desktop_audio = audio.desktop.and_then(|(_, input)| {
+        let lost = |why: String| {
+            (shared.on_event)(CaptureEvent::SourceLost(format!("desktop audio: {why}")))
         };
         let stopped = shared.clone();
-        start_app_audio(
+        start_desktop_audio(
             &content,
-            &[app],
             input,
-            "game audio",
+            "desktop audio",
             shared.on_event.clone(),
             Box::new(move |why| {
                 if !stopped.stopping.load(Ordering::SeqCst) {
-                    (stopped.on_event)(CaptureEvent::SourceLost(format!("game audio: {why}")));
+                    (stopped.on_event)(CaptureEvent::SourceLost(format!("desktop audio: {why}")));
                 }
             }),
         )
@@ -425,18 +338,12 @@ pub fn start(request: StartRequest) -> Result<Box<dyn ActiveCapture>, CaptureErr
             .map_err(|e| sink(CaptureEvent::SourceLost(format!("microphone: {}", e.0))))
             .ok()
     });
-    let discord = audio.discord.map(|input| Discord {
-        input,
-        on_event: shared.on_event.clone(),
-        attached: None,
-    });
-
     let (stop, stopped) = mpsc::channel();
     let thread = std::thread::Builder::new()
         .name("bmt-capture-watch".into())
         .spawn({
             let shared = shared.clone();
-            move || watch(shared, window_id, mic, discord, stopped)
+            move || watch(shared, window_id, mic, stopped)
         })
         .map_err(|e| CaptureError(format!("Could not start the capture watcher: {e}")))?;
 
@@ -444,7 +351,7 @@ pub fn start(request: StartRequest) -> Result<Box<dyn ActiveCapture>, CaptureErr
         shared,
         encoder,
         window: Some(window_stream),
-        game_audio,
+        desktop_audio,
         watch: Some(Watch { stop, thread }),
         stopped: false,
     }))
@@ -461,7 +368,7 @@ impl ActiveCapture for Capture {
             let _ = watch.stop.send(());
             let _ = watch.thread.join();
         }
-        if let Some(stream) = self.game_audio.take() {
+        if let Some(stream) = self.desktop_audio.take() {
             stream.stop();
         }
         if let Some(stream) = self.window.take() {

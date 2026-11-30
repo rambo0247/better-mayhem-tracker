@@ -463,6 +463,40 @@ mod tests {
         assert!(build_avcc(&[sps]).is_none());
     }
 
+    /// A capture that resumes after the game's window comes back starts a
+    /// new encoder on the same settings; its frames go into the file the
+    /// first one began, so both must describe the stream the same way.
+    #[test]
+    fn a_new_encoder_on_the_same_settings_describes_the_same_stream() {
+        let format = |seed: usize| {
+            let (tx, rx) = mpsc::channel();
+            let mut encoder = match VideoEncoder::new(1920, 1080, 60, 12_441_600, MuxSink::new(tx))
+            {
+                Ok(encoder) => encoder,
+                Err(error) if std::env::var_os("CI").is_some() => {
+                    eprintln!("skipped: {error}");
+                    return None;
+                }
+                Err(error) => panic!("{error}"),
+            };
+            for n in 0..10 {
+                encoder
+                    .encode(&frame(1920, 1080, seed + n), n as i64 * 16_667)
+                    .unwrap();
+            }
+            encoder.finish().unwrap();
+            drop(encoder);
+            rx.try_iter().find_map(|m| match m {
+                MuxMessage::VideoFormat(format) => Some(format),
+                _ => None,
+            })
+        };
+        let (Some(first), Some(second)) = (format(0), format(500)) else {
+            return;
+        };
+        assert_eq!(first, second);
+    }
+
     /// Two seconds of 1080p60 through the hardware encoder.
     #[test]
     fn encodes_1080p60_with_a_keyframe_each_second_and_no_reordering() {

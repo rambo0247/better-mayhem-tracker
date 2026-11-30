@@ -12,7 +12,7 @@ pub const SESSION_GROUPING_SETTING: &str = "session_grouping";
 /// per-account `backfill_complete_*` flags, `score_formula_version`), none of
 /// which the page may read or rewrite. Only the keys behind the Settings page
 /// are exposed.
-pub const RENDERER_SETTINGS: [&str; 11] = [
+pub const RENDERER_SETTINGS: [&str; 13] = [
     "auto_start",
     "auto_update",
     "show_release_notes",
@@ -20,10 +20,12 @@ pub const RENDERER_SETTINGS: [&str; 11] = [
     "hidden_queues",
     "hide_remakes",
     "auto_backup",
+    crate::backup::KEEP_SETTING,
     "remember_filters",
     "hidden_nav_links",
     SESSION_GROUPING_SETTING,
     crate::recording::settings::RECORDING_SETTING,
+    crate::recording::settings::SETUP_SEEN_SETTING,
 ];
 
 pub fn is_renderer_setting(key: &str) -> bool {

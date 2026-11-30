@@ -63,3 +63,32 @@ test("without media the markers are plain marks, not links", async () => {
   expect(view.container.querySelectorAll("a, button")).toHaveLength(0);
   expect(view.container.querySelector("[data-testid=event-timeline] svg")).not.toBeNull();
 });
+
+test("a marker's card stays open while the mouse moves onto it, to watch from there", async () => {
+  fake.returns.set("getGameEvents", [kill(1, 300)]);
+  fake.returns.set("getMediaCounts", [{ gameId: 42, clips: 1, hasRecording: true }]);
+  view = mount(() => <EventTimeline gameId={42} durationS={1200} />);
+  await settle();
+  const marker = view.container.querySelector("a")!;
+  const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+  marker.parentElement!.dispatchEvent(new MouseEvent("mouseenter"));
+  await wait(300);
+  await settle();
+  const card = () => document.querySelector<HTMLElement>("[role=tooltip]");
+  expect(card()).not.toBeNull();
+
+  // Off the marker and onto the card, past the time it takes to cross
+  marker.parentElement!.dispatchEvent(new MouseEvent("mouseleave"));
+  card()!.dispatchEvent(new MouseEvent("mouseenter"));
+  await wait(250);
+  await settle();
+  const watch = card()?.querySelector("a");
+  expect(watch?.textContent).toContain("Watch this moment");
+  expect(watch?.getAttribute("href")).toBe("#/recordings/42?g=300000");
+
+  // Leaving the card closes it
+  card()!.dispatchEvent(new MouseEvent("mouseleave"));
+  await wait(250);
+  await settle();
+  expect(card()).toBeNull();
+});

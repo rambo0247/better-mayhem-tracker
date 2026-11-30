@@ -77,7 +77,7 @@ use super::com::{Sendable, ensure_mta, fail, mf_startup};
 use super::h264;
 use super::system::{client_area_in_frame, take_pwstr};
 use crate::recording::capture::{
-    CaptureError, CaptureEvent, MuxSink, Packet, Quality, VideoFormat, WindowInfo, output_size,
+    CaptureError, CaptureEvent, MuxSink, Packet, Quality, VideoFormat, WindowInfo,
 };
 
 type OnEvent = Arc<dyn Fn(CaptureEvent) + Send + Sync>;
@@ -103,6 +103,7 @@ impl Video {
     pub fn start(
         window: &WindowInfo,
         quality: Quality,
+        size: (u32, u32),
         t0: Instant,
         sink: MuxSink,
         on_event: OnEvent,
@@ -116,7 +117,7 @@ impl Video {
             .name("bmt-video".into())
             .spawn(move || {
                 ensure_mta();
-                match Capture::open(&window, quality, t0, sink, handler_posts) {
+                match Capture::open(&window, quality, size, t0, sink, handler_posts) {
                     Ok(mut capture) => {
                         let _ = ready.send(Ok(()));
                         capture.run(&inbox, &*on_event);
@@ -518,12 +519,12 @@ impl Capture {
     fn open(
         window: &WindowInfo,
         quality: Quality,
+        out: (u32, u32),
         t0: Instant,
         sink: MuxSink,
         posts: Sender<Msg>,
     ) -> Result<Self, CaptureError> {
         let hwnd = HWND(window.id as *mut _);
-        let out = output_size((window.width, window.height), quality);
         let fps = quality.fps();
         let (device, context) = d3d_device().map_err(fail("create the D3D11 device"))?;
         // SAFETY: plain COM and WinRT calls on objects created here

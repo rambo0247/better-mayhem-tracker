@@ -44,6 +44,7 @@ pub fn refine(raw: PermissionState, history: History, asked_this_run: bool) -> P
 pub enum Grant {
     Screen,
     Microphone,
+    Keyboard,
 }
 
 impl Grant {
@@ -51,6 +52,7 @@ impl Grant {
         match self {
             Self::Screen => ("recording_screen_asked", "recording_screen_granted"),
             Self::Microphone => ("recording_mic_asked", "recording_mic_granted"),
+            Self::Keyboard => ("recording_keyboard_asked", "recording_keyboard_granted"),
         }
     }
 }
@@ -60,6 +62,7 @@ impl Grant {
 pub struct AskedThisRun {
     screen: AtomicBool,
     microphone: AtomicBool,
+    keyboard: AtomicBool,
 }
 
 impl AskedThisRun {
@@ -67,6 +70,7 @@ impl AskedThisRun {
         match grant {
             Grant::Screen => &self.screen,
             Grant::Microphone => &self.microphone,
+            Grant::Keyboard => &self.keyboard,
         }
     }
 

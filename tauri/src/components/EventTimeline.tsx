@@ -4,16 +4,17 @@ import type { EventActor, GameEvent } from "../bindings";
 import { useMediaCounts } from "../hooks/useMediaCounts";
 import { api } from "../lib/api-shim";
 import {
-  assignLanes,
   buildMarkers,
   formatGameTime,
   largestStreak,
+  STREAK_NAMES,
   type Marker,
   type MarkerSide,
 } from "../lib/gameEvents";
 import { viewerPath } from "../lib/recordings";
 import ChampionIcon from "./ChampionIcon";
 import HoverCard from "./HoverCard";
+import MarkerPills from "./MarkerPills";
 import { ShieldIcon, SkullIcon, SwordsIcon } from "./icons";
 import { BookmarkIcon, PlayIcon } from "./recordingIcons";
 
@@ -25,16 +26,6 @@ export const SIDE_TEXT: Record<MarkerSide, string> = {
   me: "text-lol-gold",
   ally: "text-lol-blue",
   enemy: "text-lol-loss",
-};
-
-/** Markers closer than this share of the game's length take the other lane. */
-const LANE_GAP = 0.018;
-
-const STREAK_NAMES: Record<number, string> = {
-  2: "Double kill",
-  3: "Triple kill",
-  4: "Quadra kill",
-  5: "Penta kill",
 };
 
 export function MarkerIcon(props: { marker: Marker; size?: number }) {
@@ -107,7 +98,10 @@ function EventLine(props: { event: GameEvent }) {
   );
 }
 
-export function MarkerCard(props: { marker: Marker; events: GameEvent[]; watch?: boolean }) {
+/** What a marker's card offers to do: open the viewer on it, or seek the player to it. */
+export type MarkerAction = { href: string } | { onSelect: () => void };
+
+export function MarkerCard(props: { marker: Marker; events: GameEvent[]; action?: MarkerAction }) {
   const title = () => {
     const streak = largestStreak(props.marker, props.events);
     if (streak >= 2) return STREAK_NAMES[Math.min(streak, 5)]!;
@@ -133,11 +127,25 @@ export function MarkerCard(props: { marker: Marker; events: GameEvent[]; watch?:
         {title()}
       </div>
       <For each={props.marker.events}>{(event) => <EventLine event={event} />}</For>
-      <Show when={props.watch}>
-        <div class="label flex items-center gap-1 pt-0.5 text-[11px] text-lol-gold">
-          <PlayIcon class="h-2.5 w-2.5" fill="currentColor" />
-          Watch this moment
-        </div>
+      <Show when={props.action}>
+        {(action) => {
+          const href = () => ("href" in action() ? (action() as { href: string }).href : undefined);
+          return (
+            <Dynamic
+              component={href() !== undefined ? "a" : "button"}
+              href={href()}
+              type={href() !== undefined ? undefined : "button"}
+              onClick={() => {
+                const a = action();
+                if ("onSelect" in a) a.onSelect();
+              }}
+              class="label -mx-1 flex items-center gap-1 rounded px-1 pt-0.5 text-[11px] text-lol-gold transition-colors hover:bg-lol-gold/10 hover:text-lol-gold-light"
+            >
+              <PlayIcon class="h-2.5 w-2.5" fill="currentColor" />
+              {href() !== undefined ? "Watch this moment" : "Jump to this moment"}
+            </Dynamic>
+          );
+        }}
       </Show>
     </div>
   );
@@ -153,14 +161,21 @@ export function TimelineMarker(props: {
   href?: string;
   onSelect?: () => void;
   title?: string;
+  /** The count beside the icon, as in the player's pills, not over its corner */
+  countBeside?: boolean;
 }) {
   const playable = () => props.href !== undefined || props.onSelect !== undefined;
+  const action = (): MarkerAction | undefined =>
+    props.href !== undefined
+      ? { href: props.href }
+      : props.onSelect
+        ? { onSelect: props.onSelect }
+        : undefined;
   return (
     <HoverCard
       width={260}
-      content={() => (
-        <MarkerCard marker={props.marker} events={props.events} watch={props.href !== undefined} />
-      )}
+      interactive={playable()}
+      content={() => <MarkerCard marker={props.marker} events={props.events} action={action()} />}
     >
       <Dynamic
         component={props.href !== undefined ? "a" : props.onSelect ? "button" : "span"}
@@ -176,7 +191,13 @@ export function TimelineMarker(props: {
       >
         <MarkerIcon marker={props.marker} />
         <Show when={props.marker.events.length > 1}>
-          <span class="font-num absolute -right-2 -top-1.5 rounded-[2px] bg-lol-raised px-[3px] text-[9px] font-bold leading-[12px] text-lol-text-bright">
+          <span
+            class={
+              props.countBeside
+                ? "font-num ml-1 text-[12px] font-bold leading-none text-lol-text-bright"
+                : "font-num absolute -right-2 -top-1.5 rounded-[2px] bg-lol-raised px-[3px] text-[9px] font-bold leading-[12px] text-lol-text-bright"
+            }
+          >
             {props.marker.events.length}
           </span>
         </Show>
@@ -212,14 +233,15 @@ export default function EventTimeline(props: { gameId: number; durationS: number
     for (let ms = 300_000; ms < lengthMs(); ms += 300_000) out.push(ms);
     return out;
   });
-  // Your side's moments above the line, the enemy's below, each in two lanes
-  // so a kill and the ace a second later both stay in reach
+  // Your side's moments above the line, the enemy's below; moments close
+  // enough to overlap share a pill, as on the player's track
   const placed = (side: (m: Marker) => boolean) =>
-    createMemo(() => {
-      const row = markers().filter(side);
-      const lanes = assignLanes(row, lengthMs() * LANE_GAP);
-      return row.map((marker, i) => ({ marker, offset: lanes[i] ? "1px" : "19px" }));
-    });
+    createMemo(() =>
+      markers()
+        .filter(side)
+        .map((marker) => ({ marker, mediaMs: marker.timeMs }))
+        .sort((a, b) => a.mediaMs - b.mediaMs),
+    );
   const friendly = placed((m) => m.side !== "enemy");
   const hostile = placed((m) => m.side === "enemy");
 
@@ -234,46 +256,32 @@ export default function EventTimeline(props: { gameId: number; durationS: number
             <span class="text-lol-loss">Enemies</span>
           </div>
         </div>
-        <div class="relative h-[72px] flex-1">
-          <div class="absolute inset-x-0 top-1/2 h-px bg-lol-border" />
-          <For each={ticks()}>
-            {(tick) => (
-              <span
-                class="font-num absolute top-1/2 h-1.5 w-px -translate-x-1/2 bg-lol-border"
-                style={{ left: at(tick) }}
-              />
-            )}
-          </For>
-          <For each={friendly()}>
-            {(row) => (
-              <span
-                class="absolute -translate-x-1/2"
-                style={{ left: at(row.marker.timeMs), top: row.offset }}
-              >
-                <TimelineMarker
-                  marker={row.marker}
-                  events={events()}
-                  href={watchHref(row.marker)}
-                  title={`Watch ${formatGameTime(row.marker.timeMs)}`}
+        <div class="min-w-0 flex-1">
+          <MarkerPills
+            placed={friendly()}
+            startMs={0}
+            endMs={lengthMs()}
+            events={events()}
+            href={watchHref}
+          />
+          <div class="relative h-px bg-lol-border">
+            <For each={ticks()}>
+              {(tick) => (
+                <span
+                  class="absolute -top-[3px] h-[7px] w-px -translate-x-1/2 bg-lol-border"
+                  style={{ left: at(tick) }}
                 />
-              </span>
-            )}
-          </For>
-          <For each={hostile()}>
-            {(row) => (
-              <span
-                class="absolute -translate-x-1/2"
-                style={{ left: at(row.marker.timeMs), bottom: row.offset }}
-              >
-                <TimelineMarker
-                  marker={row.marker}
-                  events={events()}
-                  href={watchHref(row.marker)}
-                  title={`Watch ${formatGameTime(row.marker.timeMs)}`}
-                />
-              </span>
-            )}
-          </For>
+              )}
+            </For>
+          </div>
+          <MarkerPills
+            placed={hostile()}
+            startMs={0}
+            endMs={lengthMs()}
+            events={events()}
+            href={watchHref}
+            align="top"
+          />
         </div>
         <span class="font-num shrink-0 text-[12px] text-lol-text">
           {formatGameTime(lengthMs())}

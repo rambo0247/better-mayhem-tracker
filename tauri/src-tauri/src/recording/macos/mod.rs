@@ -3,6 +3,7 @@
 
 mod aac;
 mod audio;
+pub mod keys;
 mod session;
 mod stream;
 mod video;
@@ -19,7 +20,7 @@ use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCapture
 use objc2_foundation::{NSBundle, NSOperatingSystemVersion, NSProcessInfo, ns_string};
 
 use super::capture::{
-    AacEncoder, ActiveCapture, Capabilities, CaptureError, MicDevice, PermissionState, Recorder,
+    AacEncoder, ActiveCapture, AudioDevice, Capabilities, CaptureError, PermissionState, Recorder,
     StartRequest, WindowInfo,
 };
 
@@ -107,8 +108,9 @@ impl Recorder for MacRecorder {
             return Capabilities {
                 screen: PermissionState::Unsupported,
                 microphone: PermissionState::Unsupported,
-                app_audio: false,
-                app_audio_reason: Some(reason.clone()),
+                keyboard: PermissionState::Unsupported,
+                desktop_audio: false,
+                desktop_audio_reason: Some(reason.clone()),
                 supported: false,
                 unsupported_reason: Some(reason),
             };
@@ -116,8 +118,9 @@ impl Recorder for MacRecorder {
         Capabilities {
             screen: screen_state(),
             microphone: mic_state(),
-            app_audio: true,
-            app_audio_reason: None,
+            keyboard: keys::access(),
+            desktop_audio: true,
+            desktop_audio_reason: None,
             supported: true,
             unsupported_reason: None,
         }
@@ -127,6 +130,10 @@ impl Recorder for MacRecorder {
         SCREEN_ASKED.store(true, Ordering::SeqCst);
         CGRequestScreenCaptureAccess();
         screen_state()
+    }
+
+    fn request_keyboard_permission(&self) -> PermissionState {
+        keys::request_access()
     }
 
     fn request_microphone_permission(&self) -> PermissionState {
@@ -146,7 +153,7 @@ impl Recorder for MacRecorder {
         mic_state()
     }
 
-    fn mic_devices(&self) -> Vec<MicDevice> {
+    fn mic_devices(&self) -> Vec<AudioDevice> {
         audio::devices()
     }
 }
@@ -158,7 +165,7 @@ mod tests {
     #[test]
     fn capabilities_report_this_system() {
         let caps = recorder().capabilities();
-        assert!(caps.supported && caps.app_audio);
+        assert!(caps.supported && caps.desktop_audio);
         assert!(caps.unsupported_reason.is_none());
         // Never asked in this process: not granted means not determined
         assert!(matches!(

@@ -9,6 +9,7 @@ let view: ReturnType<typeof mount> | undefined;
 afterEach(() => {
   view?.dispose();
   fake.reset();
+  localStorage.clear();
 });
 
 const me: EventActor = { name: "Me", side: "me", championId: 103 };
@@ -52,6 +53,10 @@ const video = () => view!.container.querySelector("video")!;
 const markers = () => [...view!.container.querySelectorAll<HTMLElement>("[data-marker]")];
 const button = (label: string) =>
   view!.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+/** Where a marker's pill starts, in percent of the track. */
+const leftOf = (marker: HTMLElement) =>
+  parseFloat(marker.closest<HTMLElement>("[data-marker-group]")!.style.left);
+
 const press = (key: string) =>
   document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
 
@@ -61,7 +66,7 @@ test("plays the recording's file and draws the markers inside it above the track
   expect(video().getAttribute("src")).toBe("asset://media/recording/7");
   expect(markers().map((m) => m.dataset.marker)).toEqual(["kill", "death"]);
   // 100 s of game time is 120 s into the video, of 600 s
-  expect(markers()[0]!.style.left).toBe("20%");
+  expect(leftOf(markers()[0]!)).toBe(20);
   expect(markers()[0]!.textContent).toBe("2");
   expect(view!.container.querySelector("[data-testid=clock]")!.textContent).toBe("0:00 / 10:00");
 });
@@ -72,7 +77,7 @@ test("a clip's markers sit at their offset inside it, and those outside it are l
   expect(video().getAttribute("src")).toBe("asset://media/clip/3");
   // The double at 120 s of the video is 10 s into a clip that starts at 110 s
   expect(markers().map((m) => m.dataset.marker)).toEqual(["kill"]);
-  expect(parseFloat(markers()[0]!.style.left)).toBeCloseTo(33.333, 2);
+  expect(leftOf(markers()[0]!)).toBeCloseTo(33.333, 2);
 });
 
 test("clicking a marker seeks to 3 s before it", async () => {
@@ -139,4 +144,22 @@ test("the speed menu sets the playback rate", async () => {
     .click();
   await settle();
   expect(video().playbackRate).toBe(1.5);
+});
+
+test("the volume set in one player is where the next one opens", async () => {
+  open();
+  await settle();
+  const slider = () => view!.container.querySelector<HTMLElement>('[aria-label="Volume"]')!;
+  expect(video().volume).toBe(1);
+  video().volume = 0.3;
+  video().dispatchEvent(new Event("volumechange"));
+  await settle();
+  expect(slider().getAttribute("aria-valuenow")).toBe("30");
+
+  view!.dispose();
+  open({ kind: "clip", id: 3, videoOffsetMs: 0, originMs: 0, durationMs: 20_000 });
+  await settle();
+  expect(video().volume).toBe(0.3);
+  expect(video().muted).toBe(false);
+  expect(slider().getAttribute("aria-valuenow")).toBe("30");
 });

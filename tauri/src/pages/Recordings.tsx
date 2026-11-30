@@ -12,6 +12,7 @@ import {
   championsIn,
   clipKindLabel,
   flattenClips,
+  asksForClips,
   groupGames,
   kindsIn,
   storageShare,
@@ -24,7 +25,7 @@ import { formatDateTime, formatDuration, kdaRatio } from "../lib/format";
 import { formatGameTime } from "../lib/gameEvents";
 import { reportFirstContent } from "../lib/perf";
 import ChampionIcon from "../components/ChampionIcon";
-import ClipThumb, { ClipOverlay } from "../components/ClipThumb";
+import ClipThumb, { ClipOverlay, CoverThumb } from "../components/ClipThumb";
 import FilterMenu, { FilterField } from "../components/FilterMenu";
 import Kda from "../components/Kda";
 import PageHeader from "../components/PageHeader";
@@ -45,7 +46,8 @@ interface Actions {
   rename: (clip: ClipInfo, title: string) => void;
   reveal: (kind: "clip" | "recording", id: number) => void;
   removeClip: (clip: ClipInfo) => void;
-  removeGame: (game: RecordedGame) => void;
+  /** Everything of the game, or (`fullGameOnly`) its full recording, keeping the clips */
+  removeGame: (game: RecordedGame, fullGameOnly: boolean) => void;
 }
 
 // ---- Small pieces ----
@@ -81,6 +83,43 @@ function ConfirmDelete(props: { what: string; onConfirm: () => void; onCancel: (
       <button onClick={() => props.onConfirm()} class="btn btn-danger btn-sm">
         Delete
       </button>
+      <button onClick={() => props.onCancel()} class="btn btn-sm">
+        Keep
+      </button>
+    </div>
+  );
+}
+
+// A game's delete prompt: everything by default, or only the full game when
+// there are clips worth keeping
+function ConfirmGameDelete(props: {
+  game: RecordedGame;
+  onConfirm: (fullGameOnly: boolean) => void;
+  onCancel: () => void;
+}) {
+  const clips = () => props.game.clips.length;
+  const both = () => props.game.recording != null && clips() > 0;
+  return (
+    <div class="flex items-center gap-1.5 pl-1.5" role="group" aria-label="Delete this game?">
+      <span class="label text-[11px] text-lol-loss">
+        {props.game.recording && clips() > 0
+          ? `Delete the full game and ${clips()} clip${clips() === 1 ? "" : "s"}?`
+          : props.game.recording
+            ? "Delete the full game?"
+            : `Delete ${clips()} clip${clips() === 1 ? "" : "s"}?`}
+      </span>
+      <button onClick={() => props.onConfirm(false)} class="btn btn-danger btn-sm">
+        Delete
+      </button>
+      <Show when={both()}>
+        <button
+          onClick={() => props.onConfirm(true)}
+          class="btn btn-sm"
+          title="Delete the full game and keep its clips"
+        >
+          Full game only
+        </button>
+      </Show>
       <button onClick={() => props.onCancel()} class="btn btn-sm">
         Keep
       </button>
@@ -149,6 +188,9 @@ function ClipCard(props: {
       >
         <ClipThumb clip={props.clip} class="rounded-md">
           <ClipOverlay clip={props.clip} />
+          <Show when={props.showGame}>
+            <GameBadge game={props.game} champName={props.champName} />
+          </Show>
         </ClipThumb>
       </a>
       <div class="mt-1.5 min-w-0">
@@ -184,17 +226,7 @@ function ClipCard(props: {
           />
         </Show>
         <Show when={props.showGame}>
-          <div class="mt-0.5 flex items-center gap-1.5 text-[12px] text-lol-text">
-            <Show when={props.game.championId}>
-              {(id) => <ChampionIcon championId={id()} size={16} title={props.champName} />}
-            </Show>
-            <span class={props.game.win ? "text-lol-win" : "text-lol-loss"}>
-              {props.game.win == null ? "" : props.game.win ? "Win" : "Loss"}
-            </span>
-            <Show when={props.game.gameCreation}>
-              {(at) => <span class="truncate">{formatDateTime(at())}</span>}
-            </Show>
-          </div>
+          <GameLine game={props.game} />
         </Show>
       </div>
       <div class="-ml-1.5 mt-1 flex h-7 items-center gap-0.5">
@@ -208,9 +240,6 @@ function ClipCard(props: {
             />
           }
         >
-          <a href={open()} title="Play" aria-label="Play" class="btn btn-ghost btn-sm w-7 px-0">
-            <PlayIcon class="h-3.5 w-3.5" fill="currentColor" />
-          </a>
           <IconButton
             title={props.clip.favorite ? "Remove from favorites" : "Add to favorites"}
             active={props.clip.favorite}
@@ -236,8 +265,46 @@ function ClipCard(props: {
   );
 }
 
-// A game with a kept recording and no clips, in the flat grid
-function FullGameCard(props: { game: RecordedGame; champName: string }) {
+// Which game a card in the flat grid came from, over its picture: the
+// champion played and whether it was won
+function GameBadge(props: { game: RecordedGame; champName: string }) {
+  return (
+    <span
+      class="absolute bottom-1 left-1 flex h-6 items-center gap-[3px] rounded-[4px] bg-black/75 px-[3px]"
+      data-game-badge
+    >
+      <Show when={props.game.championId}>
+        {(id) => <ChampionIcon championId={id()} size={18} title={props.champName} />}
+      </Show>
+      <Show when={props.game.win != null}>
+        <span
+          class={[
+            // Its capitals sit a hair low in their line, so lifted to the middle
+            "font-display relative -top-[0.5px] px-[3px] text-[11px] font-bold leading-none",
+            props.game.win ? "text-lol-win" : "text-lol-loss",
+          ]}
+        >
+          {props.game.win ? "WIN" : "LOSS"}
+        </span>
+      </Show>
+    </span>
+  );
+}
+
+// Under a card in the flat grid: when the game was. The badge on the picture
+// already shows the champion.
+function GameLine(props: { game: RecordedGame }) {
+  return (
+    <Show when={props.game.gameCreation}>
+      {(created) => (
+        <div class="mt-0.5 truncate text-[12px] text-lol-text">{formatDateTime(created())}</div>
+      )}
+    </Show>
+  );
+}
+
+// A game's kept recording: first in its game's grid, and in the flat grid
+function FullGameCard(props: { game: RecordedGame; champName: string; showGame?: boolean }) {
   const recording = () => props.game.recording!;
   return (
     <div class="min-w-0">
@@ -246,29 +313,24 @@ function FullGameCard(props: { game: RecordedGame; champName: string }) {
         title="Watch the full game"
         class="group block rounded-md ring-1 ring-white/10 transition-shadow hover:ring-lol-gold/60"
       >
-        <div class="relative flex aspect-video items-center justify-center overflow-hidden rounded-md bg-black/40 text-lol-text/40">
-          <FilmIcon class="h-6 w-6" />
+        <CoverThumb recording={recording()} class="rounded-md">
           <span class="absolute inset-0 flex items-center justify-center bg-black/40 text-white opacity-0 transition-opacity group-hover:opacity-100">
             <PlayIcon class="h-7 w-7" fill="currentColor" />
           </span>
           <span class="font-num absolute bottom-1 right-1 rounded-[3px] bg-black/75 px-1 text-[11px] font-semibold leading-4 text-lol-text-bright">
             {formatGameTime(recording().durationMs)}
           </span>
-        </div>
+          <Show when={props.showGame}>
+            <GameBadge game={props.game} champName={props.champName} />
+          </Show>
+        </CoverThumb>
       </a>
       <div class="mt-1.5 min-w-0">
-        <div class="label truncate text-[11px] text-lol-gold">Full game</div>
-        <div class="flex items-center gap-1.5 text-[13px] text-lol-text-bright">
-          <Show when={props.game.championId}>
-            {(id) => <ChampionIcon championId={id()} size={16} title={props.champName} />}
-          </Show>
-          <span class="truncate">
-            {props.champName || `Game ${props.game.gameId}`}
-            <Show when={props.game.gameCreation}>
-              {(at) => <span class="text-lol-text"> · {formatDateTime(at())}</span>}
-            </Show>
-          </span>
-        </div>
+        <div class="label truncate text-[11px] text-lol-gold">Recording</div>
+        <div class="truncate text-[14px] font-medium text-lol-text-bright">Full game</div>
+        <Show when={props.showGame}>
+          <GameLine game={props.game} />
+        </Show>
       </div>
     </div>
   );
@@ -276,7 +338,13 @@ function FullGameCard(props: { game: RecordedGame; champName: string }) {
 
 // ---- A game ----
 
-function GameSection(props: { group: GameGroup; actions: Actions; champName: string }) {
+function GameSection(props: {
+  group: GameGroup;
+  actions: Actions;
+  champName: string;
+  /** The filters pick clips, so the full game isn't shown */
+  hideFullGame: boolean;
+}) {
   const game = () => props.group.game;
   const [confirming, setConfirming] = createSignal(false);
   const result = () => (game().win == null ? null : game().win ? "VICTORY" : "DEFEAT");
@@ -346,51 +414,41 @@ function GameSection(props: { group: GameGroup; actions: Actions; champName: str
         </div>
 
         <div class="ml-auto flex items-center gap-2">
-          <Show when={game().recording}>
-            {(recording) => (
-              <Show
-                when={!confirming()}
-                fallback={
-                  <ConfirmDelete
-                    what="full game"
-                    onConfirm={() => props.actions.removeGame(game())}
-                    onCancel={() => setConfirming(false)}
-                  />
-                }
-              >
-                <a
-                  href={`#${viewerPath(game().gameId)}`}
-                  class="btn btn-sm"
-                  title="Watch the full game"
-                >
-                  <PlayIcon class="h-3 w-3" fill="currentColor" />
-                  Full game
-                  <span class="font-num text-lol-text">
-                    {formatGameTime(recording().durationMs)}
-                  </span>
-                </a>
+          <Show
+            when={!confirming()}
+            fallback={
+              <ConfirmGameDelete
+                game={game()}
+                onConfirm={(fullGameOnly) => {
+                  setConfirming(false);
+                  props.actions.removeGame(game(), fullGameOnly);
+                }}
+                onCancel={() => setConfirming(false)}
+              />
+            }
+          >
+            <Show when={game().recording}>
+              {(recording) => (
                 <IconButton
                   title={`${REVEAL_TITLE} (full game)`}
                   onClick={() => props.actions.reveal("recording", recording().id)}
                 >
                   <FolderOpenIcon class="h-3.5 w-3.5" />
                 </IconButton>
-                <IconButton title="Delete the full game" danger onClick={() => setConfirming(true)}>
-                  <TrashIcon class="h-3.5 w-3.5" />
-                </IconButton>
-              </Show>
-            )}
+              )}
+            </Show>
+            <IconButton title="Delete this game" danger onClick={() => setConfirming(true)}>
+              <TrashIcon class="h-3.5 w-3.5" />
+            </IconButton>
           </Show>
         </div>
       </header>
 
-      <Show
-        when={props.group.clips.length > 0}
-        fallback={
-          <div class="px-5 py-4 text-[13px] text-lol-text">No clips, only the full game.</div>
-        }
-      >
+      <Show when={props.group.clips.length > 0 || (game().recording && !props.hideFullGame)}>
         <div class="grid grid-cols-[repeat(auto-fill,minmax(12.5rem,1fr))] gap-x-4 gap-y-3 p-4">
+          <Show when={!props.hideFullGame && game().recording}>
+            <FullGameCard game={game()} champName={props.champName} />
+          </Show>
           <For each={props.group.clips} keyed={(clip) => clip.id}>
             {(clip) => (
               <ClipCard
@@ -467,7 +525,13 @@ export default function Recordings() {
     rename: (clip, title) => run(api.renameClip(clip.id, title), () => void refetch()),
     reveal: (mediaKind, id) => run(api.revealMedia(mediaKind, id), () => {}),
     removeClip: (clip) => run(api.deleteClip(clip.id)),
-    removeGame: (game) => run(api.deleteRecording(game.gameId)),
+    removeGame: (game, fullGameOnly) =>
+      run(
+        (async () => {
+          if (game.recording) await api.deleteRecording(game.gameId);
+          if (!fullGameOnly) for (const clip of game.clips) await api.deleteClip(clip.id);
+        })(),
+      ),
   };
 
   const reset = () => {
@@ -587,7 +651,7 @@ export default function Recordings() {
               <div class="max-w-lg text-[14px] text-lol-text">
                 <Show
                   when={settings().enabled}
-                  fallback="Nothing is recorded yet. Turn on Record games in Settings and each game you play is saved, with clips cut from its kills, aces and bookmarks the moment it ends."
+                  fallback="Nothing recorded yet. Turn on Record games in Settings, and your games are recorded as you play, with clips of your best moments saved when each game ends."
                 >
                   Recording is on, so the next game you play will show up here, with clips of its
                   best moments.
@@ -628,6 +692,7 @@ export default function Recordings() {
                           <FullGameCard
                             game={item().game}
                             champName={champName(item().game.championId)}
+                            showGame
                           />
                         }
                       >
@@ -653,6 +718,7 @@ export default function Recordings() {
                       group={group()}
                       actions={actions}
                       champName={champName(group().game.championId)}
+                      hideFullGame={asksForClips(filters())}
                     />
                   )}
                 </For>

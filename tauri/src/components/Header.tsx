@@ -5,9 +5,12 @@ import { api } from "../lib/api-shim";
 import { useLcuStatus } from "../hooks/useLcuStatus";
 import { useRecapBadge } from "../hooks/useRecapBadge";
 import type { LcuStatus, SeasonSummary, UpdateInfo, UpdateNotes } from "../lib/types";
-import type { RecordingStatus } from "../bindings";
+import type { Capabilities, RecordingStatus } from "../bindings";
 import UpdateDialog from "./UpdateDialog";
 import WhatsNewDialog from "./WhatsNewDialog";
+import RecordingSetupDialog from "./RecordingSetupDialog";
+import { SETUP_SEEN, type SetupReason, setupReason } from "../lib/recordingSetup";
+import { RECORDING_SETTING, parseRecordingSettings } from "../pages/settings-model";
 import BrandMark from "./BrandMark";
 import SummonerIcon from "./SummonerIcon";
 import RiotId from "./RiotId";
@@ -382,6 +385,31 @@ export default function Header() {
     void api.getUpdateNotes().then(setUpdateNotes);
   });
 
+  // Recording's setup, decided once at launch
+  const [setup, setSetup] = createSignal<{ reason: SetupReason; caps: Capabilities } | null>(null);
+  onSettled(() => {
+    void Promise.all([
+      api.getSetting(SETUP_SEEN),
+      api.getSetting(RECORDING_SETTING),
+      api.getRecordingCapabilities(),
+    ])
+      .then(([seen, raw, caps]) => {
+        if (!caps) return;
+        const reason = setupReason({
+          seen: seen === "true",
+          settings: parseRecordingSettings(raw),
+          caps,
+        });
+        if (reason) setSetup({ reason, caps });
+      })
+      // A build that can't record has nothing to set up
+      .catch(() => {});
+  });
+  const closeSetup = () => {
+    setSetup(null);
+    void api.setSetting(SETUP_SEEN, "true");
+  };
+
   const entries = createMemo(() =>
     NAV_LINKS.filter((link) => !hiddenLinks().has(link.to)).map((link): NavEntry => {
       const season = recapBadge.season();
@@ -527,6 +555,16 @@ export default function Header() {
       {/* An update installing right now outranks notes on the last one */}
       <Show when={showUpdateDialog() ? null : updateNotes()}>
         {(notes) => <WhatsNewDialog notes={notes()} onClose={() => setUpdateNotes(null)} />}
+      </Show>
+      {/* Recording's setup waits for both of those */}
+      <Show when={showUpdateDialog() || updateNotes() ? null : setup()}>
+        {(open) => (
+          <RecordingSetupDialog
+            reason={open().reason}
+            initialCaps={open().caps}
+            onClose={closeSetup}
+          />
+        )}
       </Show>
     </>
   );

@@ -45,7 +45,9 @@ fn bounds(window: &Window) -> Option<CGRect> {
     })
 }
 
-/// The on-screen window titled `title`, sized in pixels.
+/// The largest on-screen window titled `title`, sized in pixels. Any level:
+/// League's fullscreen game window sits at the shielding level, far above
+/// ordinary windows, and is only at level 0 for a moment as the game loads.
 pub fn find(title: &str) -> Result<Option<WindowInfo>, CaptureError> {
     if !CGPreflightScreenCaptureAccess() {
         return Err(CaptureError(
@@ -57,6 +59,7 @@ pub fn find(title: &str) -> Result<Option<WindowInfo>, CaptureError> {
     let Some(windows) = list(options, 0) else {
         return Ok(None);
     };
+    let mut best: Option<WindowInfo> = None;
     for window in windows.iter() {
         // SAFETY: framework constants
         let (name, owner, layer, id) = unsafe {
@@ -71,7 +74,7 @@ pub fn find(title: &str) -> Result<Option<WindowInfo>, CaptureError> {
             .get(name)
             .and_then(|v| v.downcast_ref::<CFString>().map(ToString::to_string))
             .is_some_and(|t| t == title);
-        if !titled || number(&window, layer) != Some(0.0) {
+        if !titled || number(&window, layer).is_none_or(|level| level < 0.0) {
             continue;
         }
         let (Some(id), Some(pid), Some(rect)) =
@@ -80,14 +83,18 @@ pub fn find(title: &str) -> Result<Option<WindowInfo>, CaptureError> {
             continue;
         };
         let scale = backing_scale(rect);
-        return Ok(Some(WindowInfo {
+        let found = WindowInfo {
             id: id as i64,
             pid: pid as u32,
             width: (rect.size.width * scale).round() as u32,
             height: (rect.size.height * scale).round() as u32,
-        }));
+        };
+        let area = |w: &WindowInfo| u64::from(w.width) * u64::from(w.height);
+        if best.as_ref().is_none_or(|b| area(&found) > area(b)) {
+            best = Some(found);
+        }
     }
-    Ok(None)
+    Ok(best)
 }
 
 /// Whether the window server still has window `id`.

@@ -1,4 +1,4 @@
-import type { ClipInfo, RecordedGame } from "../bindings";
+import type { ClipInfo, GameEvent, RecordedGame } from "../bindings";
 import type { Marker, MarkerKind, MarkerSide } from "./gameEvents";
 
 // The pure parts of the Recordings page and the viewer: which video a game
@@ -54,6 +54,29 @@ export function videoOffsetOf(game: RecordedGame): number {
 /** A moment on the game's video clock, from a game time. Never before the video starts. */
 export const videoMsAt = (game: RecordedGame, gameTimeMs: number, leadMs = 0): number =>
   Math.max(0, gameTimeMs + videoOffsetOf(game) - leadMs);
+
+/** A full game's cover is taken in the middle of its busiest stretch of this length. */
+export const COVER_WINDOW_MS = 20_000;
+
+/**
+ * Where a full game's cover frame is taken, on its video clock: in the middle
+ * of the stretch with the most kills, or halfway through a game without any.
+ */
+export function coverMs(game: RecordedGame, events: GameEvent[]): number {
+  const length = game.recording?.durationMs ?? 0;
+  const kills = events
+    .filter((e) => e.kind === "ChampionKill")
+    .map((e) => videoMsAt(game, e.gameTimeMs))
+    .filter((ms) => ms > 0 && ms < length)
+    .sort((a, b) => a - b);
+  let best = { count: 0, at: length / 2 };
+  for (let last = 0, first = 0; last < kills.length; last++) {
+    while (kills[last]! - kills[first]! > COVER_WINDOW_MS) first++;
+    const count = last - first + 1;
+    if (count > best.count) best = { count, at: (kills[first]! + kills[last]!) / 2 };
+  }
+  return Math.round(best.at);
+}
 
 /**
  * The viewer's route for a game, opened on a clip, a moment of the game's
@@ -157,6 +180,96 @@ export function placeMarkers(markers: Marker[], source: Playable): PlacedMarker[
   return placed.sort((a, b) => a.mediaMs - b.mediaMs);
 }
 
+/** One pill on the track: a fight's markers, an icon and a count per kind and side. */
+export interface MarkerGroup {
+  /** Its first marker's time */
+  mediaMs: number;
+  /** Its last marker's time */
+  endMs: number;
+  /** One per kind and side, its events gathered from every marker of the group */
+  entries: PlacedMarker[];
+  /** Where the pill sits, in pixels from the row's left; absent before the row has a width */
+  x?: number;
+}
+
+/** How wide a pill draws, in pixels, for its number of entries. */
+export const pillWidth = (entries: number): number => 12 + entries * 34;
+const PILL_GAP_PX = 4;
+/** Moments closer together than this are one fight, and share a pill. */
+export const FIGHT_GAP_MS = 8000;
+
+const entryKey = (p: PlacedMarker) => `${p.marker.kind}:${p.marker.side}`;
+
+/** `into` with `from`'s markers folded in, one entry per kind and side. */
+function mergeGroups(into: MarkerGroup, from: MarkerGroup): MarkerGroup {
+  const entries = into.entries.map((e) => ({ ...e }));
+  for (const item of from.entries) {
+    const same = entries.find((e) => entryKey(e) === entryKey(item));
+    if (same)
+      same.marker = { ...same.marker, events: [...same.marker.events, ...item.marker.events] };
+    else entries.push({ ...item });
+  }
+  return { mediaMs: into.mediaMs, endMs: Math.max(into.endMs, from.endMs), entries };
+}
+
+/**
+ * The track's pills, laid out on a row `rowWidth` pixels wide for a video of
+ * `durationMs`: each fight (moments under {@link FIGHT_GAP_MS} apart) is one
+ * pill; while they can't all fit side by side, the two closest neighbours
+ * merge; then each sits at its first moment, pushed right of the one before
+ * and pulled back from the end, so none covers another.
+ */
+export function layoutMarkers(
+  placed: PlacedMarker[],
+  rowWidth: number,
+  durationMs: number,
+): MarkerGroup[] {
+  const single = (item: PlacedMarker): MarkerGroup => ({
+    mediaMs: item.mediaMs,
+    endMs: item.mediaMs,
+    entries: [{ ...item }],
+  });
+  // Before the row has a width there's nothing to lay out against
+  if (!(rowWidth > 0) || !(durationMs > 0)) return placed.map(single);
+
+  let groups: MarkerGroup[] = [];
+  for (const item of placed) {
+    const last = groups[groups.length - 1];
+    if (last && item.mediaMs - last.endMs < FIGHT_GAP_MS) {
+      groups[groups.length - 1] = mergeGroups(last, single(item));
+    } else {
+      groups.push(single(item));
+    }
+  }
+
+  const needed = () =>
+    groups.reduce((sum, g) => sum + pillWidth(g.entries.length), 0) +
+    PILL_GAP_PX * Math.max(0, groups.length - 1);
+  while (groups.length > 1 && needed() > rowWidth) {
+    let closest = 0;
+    for (let i = 1; i < groups.length - 1; i++) {
+      const gap = (k: number) => groups[k + 1]!.mediaMs - groups[k]!.endMs;
+      if (gap(i) < gap(closest)) closest = i;
+    }
+    const merged = mergeGroups(groups[closest]!, groups[closest + 1]!);
+    groups = [...groups.slice(0, closest), merged, ...groups.slice(closest + 2)];
+  }
+
+  const pxPerMs = rowWidth / durationMs;
+  const xs = groups.map((g) => g.mediaMs * pxPerMs);
+  for (let i = 1; i < xs.length; i++) {
+    xs[i] = Math.max(xs[i]!, xs[i - 1]! + pillWidth(groups[i - 1]!.entries.length) + PILL_GAP_PX);
+  }
+  for (let i = xs.length - 1; i >= 0; i--) {
+    const limit =
+      i === xs.length - 1
+        ? rowWidth - pillWidth(groups[i]!.entries.length)
+        : xs[i + 1]! - PILL_GAP_PX - pillWidth(groups[i]!.entries.length);
+    xs[i] = Math.max(0, Math.min(xs[i]!, limit));
+  }
+  return groups.map((g, i) => ({ ...g, x: xs[i] }));
+}
+
 export const MARKER_KINDS: MarkerKind[] = ["kill", "death", "bookmark", "ace"];
 export const MARKER_SIDES: MarkerSide[] = ["me", "ally", "enemy"];
 
@@ -246,8 +359,11 @@ export interface GameGroup {
  * The library, grouped by game in the order given. A game with a full
  * recording and no clips stays listed, until a filter asks for clips.
  */
+/** The filters pick clips, so a game's full recording isn't one of the results. */
+export const asksForClips = (filters: RecordingFilters): boolean =>
+  filters.kind !== undefined || filters.favoritesOnly;
+
 export function groupGames(games: RecordedGame[], filters: RecordingFilters): GameGroup[] {
-  const asksForClips = filters.kind !== undefined || filters.favoritesOnly;
   const out: GameGroup[] = [];
   for (const game of games) {
     if (filters.championId !== undefined && game.championId !== filters.championId) continue;
@@ -257,7 +373,7 @@ export function groupGames(games: RecordedGame[], filters: RecordingFilters): Ga
         (filters.kind === undefined || c.kind === filters.kind) &&
         (!filters.favoritesOnly || c.favorite),
     );
-    if (asksForClips && clips.length === 0) continue;
+    if (asksForClips(filters) && clips.length === 0) continue;
     out.push({ game, clips });
   }
   return out;

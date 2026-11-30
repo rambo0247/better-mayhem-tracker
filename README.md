@@ -32,7 +32,7 @@ Since 1.3.0 it is a native app with a Rust backend, built on [Tauri](https://tau
 3. The first time an account connects it automatically imports your past Mayhem games. Riot only serves an account's last 1000 matches across all queues, so that window is how far back the import can reach. A large one takes a few minutes and fills the app in as it runs.
 4. After that it records each game as you finish it, so leave it running while you play.
 
-You can re-run the import at any time from **Settings → Match Data → Backfill**, which is also how you finish one you cancelled. Games already stored stay readable with the client closed; only importing and recording need it open.
+You can re-run the import at any time from **Settings → Match Data → Find older games**, which is also how you finish one you cancelled. Games already stored stay readable with the client closed; only importing and recording need it open.
 
 Match data lives in `%APPDATA%\better-mayhem-tracker\data` on Windows and `~/Library/Application Support/better-mayhem-tracker/data` on macOS, with automatic backups alongside it (**Settings → Backups**). These are the same folders earlier versions used, so updating keeps your history. If something goes wrong, **Settings → Troubleshooting** opens the folder with the log file to attach to a bug report.
 

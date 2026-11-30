@@ -6,13 +6,13 @@ import { AlertTriangleIcon } from "./SettingsIcons";
 function describe(report: RecoveryReport) {
   const cause =
     report.problem === "missing"
-      ? "Your match database was missing at startup."
-      : "Your match database could not be opened at startup.";
+      ? "Your match data was missing when the app started."
+      : "Your match data couldn't be opened when the app started.";
   const outcome = report.restoredFrom
-    ? `It was restored from the most recent working backup (${report.restoredFrom}). Any games recorded after that backup will be re-fetched the next time the client is running.`
-    : "There was no usable backup to restore from, so the app started with an empty database. Connect your client and run a backfill from Settings to pull your history from Riot again.";
+    ? "It was put back from your newest backup. Games played since that backup are added again the next time the League client is open."
+    : "There was no backup to put back, so the app started empty. Open the League client, then use Find older games in Settings to get your games back from Riot.";
   const kept = report.quarantined
-    ? ` The old file was kept as ${report.quarantined} in your data folder.`
+    ? ` The damaged file was kept in your data folder as ${report.quarantined}.`
     : "";
   return `${cause} ${outcome}${kept}`;
 }
@@ -40,7 +40,7 @@ export default function RecoveryBanner() {
             <AlertTriangleIcon class="h-[18px] w-[18px]" />
           </span>
           <div class="min-w-0 flex-1">
-            <p class="section-title text-[15px] text-amber-300">Database recovered</p>
+            <p class="section-title text-[15px] text-amber-300">Match data restored</p>
             <p class="mt-1 text-[13px] leading-[1.5] text-lol-text-bright/85">
               {describe(current())}
             </p>

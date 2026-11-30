@@ -1,26 +1,27 @@
-import { createSignal, onSettled, Show } from "solid-js";
+import { createSignal, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import type { ClipInfo } from "../bindings";
+import type { ClipInfo, RecordingInfo } from "../bindings";
 import { mediaUrl } from "../lib/asset-url";
-import { ensureThumbnail } from "../lib/thumbnails";
+import { ensureCover, ensureThumbnail } from "../lib/thumbnails";
 import { formatGameTime } from "../lib/gameEvents";
 import { StarIcon } from "./icons";
 import { FilmIcon, PlayIcon } from "./recordingIcons";
 
-// A clip's cover, 16:9. One without a saved thumbnail is drawn from its video
+// A video's cover, 16:9. One without a saved image is drawn from its video
 // once it scrolls into view, one at a time, then saved for the next launch.
-export default function ClipThumb(props: {
-  clip: ClipInfo;
+function Thumb(props: {
+  saved: boolean;
+  src: string;
+  draw: () => Promise<boolean>;
   class?: string;
   children?: JSX.Element;
 }) {
-  const [ready, setReady] = createSignal(() => props.clip.hasThumbnail);
+  const [ready, setReady] = createSignal(() => props.saved);
   let box: HTMLDivElement | undefined;
 
   onSettled(() => {
-    if (props.clip.hasThumbnail || !box) return;
-    const id = props.clip.id;
-    const draw = () => void ensureThumbnail(id).then((ok) => ok && setReady(true));
+    if (props.saved || !box) return;
+    const draw = () => void props.draw().then((ok) => ok && setReady(true));
     if (typeof IntersectionObserver === "undefined") return draw();
     const watcher = new IntersectionObserver((seen) => {
       if (!seen.some((e) => e.isIntersecting)) return;
@@ -45,7 +46,7 @@ export default function ClipThumb(props: {
         }
       >
         <img
-          src={mediaUrl("thumb", props.clip.id)}
+          src={props.src}
           alt=""
           draggable="false"
           class="absolute inset-0 h-full w-full object-cover"
@@ -53,6 +54,44 @@ export default function ClipThumb(props: {
       </Show>
       {props.children}
     </div>
+  );
+}
+
+/** A clip's cover: a frame a second in. */
+export default function ClipThumb(props: {
+  clip: ClipInfo;
+  class?: string;
+  children?: JSX.Element;
+}) {
+  const id = untrack(() => props.clip.id);
+  return (
+    <Thumb
+      saved={props.clip.hasThumbnail}
+      src={mediaUrl("thumb", id)}
+      draw={() => ensureThumbnail(id)}
+      class={props.class}
+    >
+      {props.children}
+    </Thumb>
+  );
+}
+
+/** A game's full-recording cover: a frame from its busiest fight. */
+export function CoverThumb(props: {
+  recording: RecordingInfo;
+  class?: string;
+  children?: JSX.Element;
+}) {
+  const { id, gameId } = untrack(() => props.recording);
+  return (
+    <Thumb
+      saved={props.recording.hasCover}
+      src={mediaUrl("cover", id)}
+      draw={() => ensureCover(gameId)}
+      class={props.class}
+    >
+      {props.children}
+    </Thumb>
   );
 }
 

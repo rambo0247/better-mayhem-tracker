@@ -171,24 +171,29 @@ pub enum PermissionState {
 pub struct Capabilities {
     pub screen: PermissionState,
     pub microphone: PermissionState,
-    /// Per-app audio (game, Discord)
-    pub app_audio: bool,
-    pub app_audio_reason: Option<String>,
+    /// Hearing the bookmark key inside a fullscreen game: Input Monitoring
+    /// on macOS, nothing to grant on Windows
+    pub keyboard: PermissionState,
+    /// Desktop audio: everything the computer plays
+    pub desktop_audio: bool,
+    pub desktop_audio_reason: Option<String>,
     pub supported: bool,
     pub unsupported_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub struct MicDevice {
+pub struct AudioDevice {
     pub id: String,
     pub name: String,
     pub is_default: bool,
 }
 
 pub struct AudioRequest {
-    pub game: Option<AudioInput>,
-    pub discord: Option<AudioInput>,
+    /// Everything the computer plays, from the output device id in
+    /// [`Recorder::output_devices`], none for the default. macOS has no device
+    /// to pick: it hears the whole system mix.
+    pub desktop: Option<(Option<String>, AudioInput)>,
     /// The device id from [`Recorder::mic_devices`], none for the default.
     pub mic: Option<(Option<String>, AudioInput)>,
 }
@@ -196,6 +201,9 @@ pub struct AudioRequest {
 pub struct StartRequest {
     pub window: WindowInfo,
     pub quality: crate::recording::capture::Quality,
+    /// The encoded size, fixed for the whole game: a window that comes back
+    /// mid-game at another size is scaled to it, so the file keeps one format.
+    pub size: (u32, u32),
     pub t0: Instant,
     pub sink: MuxSink,
     pub audio: AudioRequest,
@@ -205,7 +213,7 @@ pub struct StartRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CaptureEvent {
-    /// The window went away: the game closed or crashed
+    /// The window went away: the game closed, or replaced its window
     WindowClosed,
     /// A source failed and capture goes on without it (a mic unplugged)
     SourceLost(String),
@@ -239,7 +247,15 @@ pub trait Recorder: Send + Sync {
     /// Shows the OS prompt where there is one, and answers the state after.
     fn request_screen_permission(&self) -> PermissionState;
     fn request_microphone_permission(&self) -> PermissionState;
-    fn mic_devices(&self) -> Vec<MicDevice>;
+    fn request_keyboard_permission(&self) -> PermissionState {
+        self.capabilities().keyboard
+    }
+    fn mic_devices(&self) -> Vec<AudioDevice>;
+    /// Output devices desktop audio can be taken from; none where the
+    /// platform only offers the system mix.
+    fn output_devices(&self) -> Vec<AudioDevice> {
+        Vec::new()
+    }
 }
 
 /// Where no platform capture exists.
@@ -263,8 +279,9 @@ impl Recorder for Unsupported {
         Capabilities {
             screen: PermissionState::Unsupported,
             microphone: PermissionState::Unsupported,
-            app_audio: false,
-            app_audio_reason: None,
+            keyboard: PermissionState::Unsupported,
+            desktop_audio: false,
+            desktop_audio_reason: None,
             supported: false,
             unsupported_reason: Some("Recording isn't supported on this system".into()),
         }
@@ -275,7 +292,7 @@ impl Recorder for Unsupported {
     fn request_microphone_permission(&self) -> PermissionState {
         PermissionState::Unsupported
     }
-    fn mic_devices(&self) -> Vec<MicDevice> {
+    fn mic_devices(&self) -> Vec<AudioDevice> {
         Vec::new()
     }
 }

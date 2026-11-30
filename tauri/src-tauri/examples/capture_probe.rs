@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use bmt_lib::recording::capture::{
     AudioFormat, AudioRequest, CaptureEvent, MuxMessage, MuxSink, Quality, StartRequest,
-    VideoFormat, platform_recorder,
+    VideoFormat, output_size, platform_recorder,
 };
 use bmt_lib::recording::media::{self, FragmentWriter};
 use bmt_lib::recording::mixer::Mixer;
@@ -181,8 +181,7 @@ fn main() {
     let t0 = Instant::now();
     let mut mixer = Mixer::new();
     let request_audio = AudioRequest {
-        game: audio.then(|| mixer.input(1.0)),
-        discord: audio.then(|| mixer.input(1.0)),
+        desktop: audio.then(|| (None, mixer.input(1.0))),
         mic: mic.then(|| (None, mixer.input(1.0))),
     };
     let mut pipeline = AudioPipeline::start(
@@ -195,6 +194,7 @@ fn main() {
     let started = Instant::now();
     let mut capture = recorder
         .start(StartRequest {
+            size: output_size((window.width, window.height), quality),
             window,
             quality,
             t0,

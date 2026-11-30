@@ -3,7 +3,8 @@
 //! recovery that brings back a database that is missing or will not open.
 //!
 //! File names, retention and every message match Electron 1.2.1, so either
-//! app lists, prunes and restores the other's snapshots.
+//! app lists, prunes and restores the other's snapshots. The player can keep
+//! fewer of the older copies (`backup_keep`) and delete any copy by hand.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,40 @@ pub const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const KEEP_RECENT: usize = 5;
 const KEEP_WEEKLY: usize = 4;
 const KEEP_MONTHLY: usize = 6;
+
+/// The setting for how far back older copies are kept.
+pub const KEEP_SETTING: &str = "backup_keep";
+
+/// How far back the older copies reach: the newest few are always kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    /// The newest few only
+    Week,
+    /// And one from each of the last few weeks
+    Month,
+    /// And one from each of the last few months, as Electron keeps
+    HalfYear,
+}
+
+impl Keep {
+    /// The setting's value; anything else is the default, Electron's set.
+    pub fn parse(value: Option<&str>) -> Self {
+        match value {
+            Some("week") => Keep::Week,
+            Some("month") => Keep::Month,
+            _ => Keep::HalfYear,
+        }
+    }
+
+    /// How many weeks, then months, keep their newest copy.
+    fn tiers(self) -> (usize, usize) {
+        match self {
+            Keep::Week => (0, 0),
+            Keep::Month => (KEEP_WEEKLY, 0),
+            Keep::HalfYear => (KEEP_WEEKLY, KEEP_MONTHLY),
+        }
+    }
+}
 
 /// better-sqlite3's default `backup` step.
 const PAGES_PER_STEP: i32 = 100;
@@ -204,7 +239,11 @@ impl Backups {
             // has gone bad must never rotate out the good copies. A stepped
             // name can sort below the files it stepped past, so the prune
             // keeps the one just written by name
-            self.prune(&self.read(), &[Some(file.as_str()), spare]);
+            self.prune(
+                &self.read(),
+                &[Some(file.as_str()), spare],
+                keep_setting(db),
+            );
             Ok(BackupInfo {
                 file: file.clone(),
                 created,
@@ -267,8 +306,8 @@ impl Backups {
     /// Grandfather-father-son: the newest few, then the newest snapshot of
     /// each of the last few weeks and months. Everything else goes, except
     /// the files `spare` names.
-    fn prune(&self, backups: &[BackupInfo], spare: &[Option<&str>]) {
-        let victims = prune_victims(backups, &self.tz);
+    fn prune(&self, backups: &[BackupInfo], spare: &[Option<&str>], keep: Keep) {
+        let victims = prune_victims(backups, &self.tz, keep);
         for file in victims
             .into_iter()
             .filter(|file| !spare.contains(&Some(*file)))
@@ -277,6 +316,19 @@ impl Backups {
                 eprintln!("Failed to remove old backup: {file} {err}");
             }
         }
+    }
+
+    /// Drops the copies the player's `backup_keep` no longer keeps, as the
+    /// next backup would, so a shorter choice takes effect at once.
+    pub fn prune_now(&self, db: &Database) {
+        let _held = self.hold();
+        self.prune(&self.read(), &[], keep_setting(db));
+    }
+
+    /// Deletes one copy the player picked.
+    pub fn delete(&self, file: &str) -> Result<(), String> {
+        let _held = self.hold();
+        rm_forced(&self.resolve(file)?)
     }
 
     fn is_stale(&self, now_ms: i64) -> bool {
@@ -601,6 +653,16 @@ fn count_games(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row("SELECT COUNT(*) AS n FROM games", [], |row| row.get(0))
 }
 
+fn keep_setting(db: &Database) -> Keep {
+    match db.with(|conn| settings::get_setting(conn, KEEP_SETTING)) {
+        Ok(value) => Keep::parse(value.as_str()),
+        Err(err) => {
+            eprintln!("Failed to read {KEEP_SETTING}: {}", err.message);
+            Keep::HalfYear
+        }
+    }
+}
+
 fn auto_backup_off(db: &Database) -> bool {
     match db.with(|conn| settings::get_setting(conn, "auto_backup")) {
         Ok(value) => value.as_str() == Some("false"),
@@ -730,7 +792,8 @@ fn parse_stamp(text: &str, tz: &TimeZone) -> i64 {
 }
 
 /// The files the tiered retention drops, for backups sorted newest first.
-fn prune_victims<'a>(backups: &'a [BackupInfo], tz: &TimeZone) -> Vec<&'a str> {
+fn prune_victims<'a>(backups: &'a [BackupInfo], tz: &TimeZone, keep: Keep) -> Vec<&'a str> {
+    let (weekly, monthly) = keep.tiers();
     let mut keep: Vec<&str> = backups
         .iter()
         .take(KEEP_RECENT)
@@ -762,11 +825,11 @@ fn prune_victims<'a>(backups: &'a [BackupInfo], tz: &TimeZone) -> Vec<&'a str> {
                 sunday.day(),
             )
         },
-        KEEP_WEEKLY,
+        weekly,
     );
     bucket(
         &|date, shift| (i64::from(date.year()) + shift, date.month(), 0),
-        KEEP_MONTHLY,
+        monthly,
     );
     backups
         .iter()
@@ -1149,6 +1212,64 @@ mod tests {
         // Windows can't remove a file that is still open
         drop(db);
         std::fs::remove_dir_all(&root).expect("clean up");
+    }
+
+    #[test]
+    fn a_shorter_keep_drops_older_copies_at_once_and_one_copy_can_be_deleted() {
+        let root = scratch("keep");
+        std::fs::copy(database_file(&root, 3), root.join("data").join(DB_FILE))
+            .expect("place the database");
+        let newest_five = [
+            "matches-2026-11-18T10-00-00-auto.db",
+            "matches-2026-11-19T10-00-00-auto.db",
+            "matches-2026-11-20T10-00-00-auto.db",
+            "matches-2026-11-21T10-00-00-auto.db",
+            "matches-2026-11-22T10-00-00-auto.db",
+        ];
+        let older = [
+            "matches-2026-09-13T10-00-00-auto.db",
+            "matches-2026-10-25T10-00-00-auto.db",
+            "matches-2026-11-07T10-00-00-auto.db",
+            "matches-2026-11-14T10-00-00-auto.db",
+        ];
+        for name in newest_five.iter().chain(&older) {
+            std::fs::write(root.join("backups").join(name), b"").expect("an empty backup");
+        }
+        let (db, backups) = open(&root);
+        let keep = |value: &str| {
+            db.with(|conn| settings::set_setting(conn, KEEP_SETTING, value))
+                .expect("save the setting");
+            backups.prune_now(&db);
+            names(&root.join("backups"))
+        };
+
+        // The newest of each of the last four weeks stays; the months go
+        let mut month: Vec<&str> = older[2..].to_vec();
+        month.extend(newest_five);
+        assert_eq!(keep("month"), month);
+        assert_eq!(keep("week"), newest_five, "only the newest five");
+
+        backups.delete(newest_five[0]).expect("delete a copy");
+        assert_eq!(names(&root.join("backups")), newest_five[1..]);
+        assert_eq!(
+            backups.delete("../data/matches.db"),
+            Err("Not a backup file name".into())
+        );
+        assert_eq!(
+            backups.delete(newest_five[0]),
+            Err("That backup no longer exists".into())
+        );
+        drop(db);
+        std::fs::remove_dir_all(&root).expect("clean up");
+    }
+
+    #[test]
+    fn keep_reads_its_setting_and_defaults_to_electrons_set() {
+        assert_eq!(Keep::parse(Some("week")), Keep::Week);
+        assert_eq!(Keep::parse(Some("month")), Keep::Month);
+        assert_eq!(Keep::parse(Some("halfYear")), Keep::HalfYear);
+        assert_eq!(Keep::parse(Some("forever")), Keep::HalfYear);
+        assert_eq!(Keep::parse(None), Keep::HalfYear);
     }
 
     /// Electron's `corrupt-garbage-backups`: the file is set aside under

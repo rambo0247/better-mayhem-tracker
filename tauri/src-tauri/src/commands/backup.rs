@@ -117,6 +117,19 @@ pub async fn restore_backup<R: Runtime>(
     })
 }
 
+/// Deletes one saved copy the player picked from the list.
+pub async fn delete_backup<R: Runtime>(ctx: Ctx<R>, file: Js<String>) -> CommandResult<()> {
+    let file = file.typed().unwrap_or_default();
+    backups(&ctx)?.delete(&file).map_err(CommandError::thrown)
+}
+
+/// Removes the copies the `backup_keep` setting no longer keeps, after the
+/// player changes it.
+pub async fn prune_backups<R: Runtime>(ctx: Ctx<R>) -> CommandResult<()> {
+    backups(&ctx)?.prune_now(&*db::of(&ctx)?);
+    Ok(())
+}
+
 pub async fn get_recovery_report<R: Runtime>(ctx: Ctx<R>) -> CommandResult<Option<RecoveryReport>> {
     Ok(backups(&ctx)?.recovery_report())
 }

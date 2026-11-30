@@ -317,6 +317,19 @@ pub struct LiveGameRef {
 }
 
 const GAMEFLOW_SESSION_PATH: &str = "lol-gameflow/v1/session";
+
+/// The game a gameflow session names, when it names one.
+fn live_game_of(session: &Value) -> Option<LiveGameRef> {
+    let game = session.get("gameData");
+    let game_id = js_number(game.and_then(|g| g.get("gameId")));
+    (game_id.is_finite() && game_id > 0.0).then(|| LiveGameRef {
+        game_id,
+        queue_id: js_number(
+            game.and_then(|g| g.get("queue"))
+                .and_then(|queue| queue.get("id")),
+        ),
+    })
+}
 const GAMEFLOW_PHASE_PATH: &str = "lol-gameflow/v1/gameflow-phase";
 const INSTALL_DIR_PATH: &str = "/data-store/v1/install-dir";
 /// Reconnect rejoins a match already underway, so it counts as in game too
@@ -444,6 +457,20 @@ impl Lcu {
 
     pub fn live_game_ref(&self) -> Option<LiveGameRef> {
         *self.0.live_game.lock().expect("live game lock")
+    }
+
+    /// The running game, asked of the client when no gameflow session event
+    /// has named it yet: an app started mid-game hears no session change
+    /// until that game ends. Blocks; call it off the client's runtime.
+    pub fn live_game_ref_or_fetch(&self) -> Option<LiveGameRef> {
+        if let Some(live) = self.live_game_ref() {
+            return Some(live);
+        }
+        let path = format!("/{GAMEFLOW_SESSION_PATH}");
+        let session = self.0.runtime.block_on(self.json_or_none(&path))?;
+        let live = live_game_of(&session)?;
+        *self.0.live_game.lock().expect("live game lock") = Some(live);
+        Some(live)
     }
 
     fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) -> JoinHandle<()> {
@@ -588,15 +615,8 @@ impl Lcu {
         };
         match uri.strip_prefix('/').unwrap_or(uri) {
             GAMEFLOW_SESSION_PATH => {
-                let game = event.get("data").and_then(|data| data.get("gameData"));
-                let game_id = js_number(game.and_then(|g| g.get("gameId")));
-                if game_id.is_finite() && game_id > 0.0 {
-                    let queue_id = js_number(
-                        game.and_then(|g| g.get("queue"))
-                            .and_then(|queue| queue.get("id")),
-                    );
-                    *self.0.live_game.lock().expect("live game lock") =
-                        Some(LiveGameRef { game_id, queue_id });
+                if let Some(live) = event.get("data").and_then(live_game_of) {
+                    *self.0.live_game.lock().expect("live game lock") = Some(live);
                 }
             }
             GAMEFLOW_PHASE_PATH => self.apply_phase(event.get("data")),
