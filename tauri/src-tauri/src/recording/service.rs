@@ -1117,7 +1117,9 @@ mod tests {
         }
         let started = Instant::now();
         std::thread::sleep(Duration::from_millis(300));
-        service.game_polled(42, 30.0, Instant::now());
+        let polled = Instant::now();
+        service.game_polled(42, 30.0, polled);
+        let into_video = (polled - started).as_millis() as i64;
         std::thread::sleep(Duration::from_millis(900));
         recorder.hidden.store(true, Ordering::SeqCst);
         let close = recorder.events.lock().unwrap().clone().unwrap();
@@ -1158,7 +1160,12 @@ mod tests {
             })
             .unwrap();
         assert_eq!(rows, 1);
-        assert!((-29_800..=-29_500).contains(&offset), "{offset}");
+        // Read at game time 30 s, as far into the video as the clock measured
+        let expected = into_video - 30_000;
+        assert!(
+            (expected - 50..=expected + 300).contains(&offset),
+            "{offset} against {expected}"
+        );
         std::fs::remove_dir_all(&env.dir).ok();
     }
 
