@@ -107,10 +107,13 @@ impl Golden {
             Some(_) => Err(format!("`{name}` is not a list")),
         };
         let channel = text("channel")?;
-        let outcome = at_current_version(
+        let outcome = at_schema_5(
             &channel,
-            on_platform(&channel, field("outcome")?, cfg!(windows)),
-            current_version(),
+            at_current_version(
+                &channel,
+                on_platform(&channel, field("outcome")?, cfg!(windows)),
+                current_version(),
+            ),
         );
         Ok(Self {
             channel,
@@ -139,6 +142,55 @@ fn at_current_version(channel: &str, mut outcome: Value, current: &str) -> Value
         && result == RECORDED_VERSION
     {
         *result = Value::from(current);
+    }
+    outcome
+}
+
+/// The fixture's database as Electron's backups copied it: schema 4, as
+/// `size` and `sha256` with the writer version zeroed.
+const SCHEMA_4_COPY: (u64, &str) = (
+    6_393_856,
+    "91eede06dc83649188274957b146f974f2e3114af13ea45473933f3cb431cccd",
+);
+/// The same copy from this build, whose schema 5 adds the recording tables
+/// (`db::migrations`): seven pages more, the same on macOS and Windows.
+const SCHEMA_5_COPY: (u64, &str) = (
+    6_422_528,
+    "b492bbb56a718155054ebedbcc68484914d9c1f9ed096ebdf2d36ae8955c2d4e",
+);
+
+/// Rule H: schema 5 grows the database by its recording tables, so where
+/// Electron copied the fixture's database, this build's copy is expected.
+/// Only that one copy maps; any other difference still fails.
+fn key_at_schema_5(key: String) -> String {
+    let (size, sha) = SCHEMA_4_COPY;
+    match key.strip_suffix(&format!(" {size} {sha}")) {
+        Some(path) => format!("{path} {} {}", SCHEMA_5_COPY.0, SCHEMA_5_COPY.1),
+        None => key,
+    }
+}
+
+/// Rule H for the backup list's sizes: a copy of the fixture's database
+/// reads at schema 5's size.
+fn at_schema_5(channel: &str, mut outcome: Value) -> Value {
+    fn walk(value: &mut Value) {
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            Value::Object(map) => {
+                if map.contains_key("file")
+                    && map.get("size").and_then(Value::as_u64) == Some(SCHEMA_4_COPY.0)
+                {
+                    map.insert("size".into(), Value::from(SCHEMA_5_COPY.0));
+                }
+                map.values_mut().for_each(walk);
+            }
+            _ => {}
+        }
+    }
+    if matches!(channel, "backup:list" | "backup:create")
+        && let Some(result) = outcome.get_mut("result")
+    {
+        walk(result);
     }
     outcome
 }
@@ -507,14 +559,14 @@ fn file_differences(golden: &Golden, root: &Path, before: &Listing) -> Vec<Strin
         .iter()
         .map(|f| {
             let path = f.get("path").and_then(Value::as_str).unwrap_or_default();
-            match golden_bytes(f) {
+            key_at_schema_5(match golden_bytes(f) {
                 Some(bytes) => file_key(path, &bytes),
                 None => {
                     let size = f.get("size").map(Value::to_string).unwrap_or_default();
                     let sha = f.get("sha256").and_then(Value::as_str).unwrap_or_default();
                     format!("{path} {size} {sha}")
                 }
-            }
+            })
         })
         .collect();
     let listed: BTreeSet<&str> = golden
