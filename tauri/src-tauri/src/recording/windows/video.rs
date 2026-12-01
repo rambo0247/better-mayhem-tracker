@@ -2,6 +2,11 @@
 //! by the D3D11 video processor, encoded by the GPU's H.264 Media Foundation
 //! transform. One thread owns the device context and the encoder; the frame
 //! pool's handler and the encoder's event queue post to it.
+//!
+//! Every frame Windows hands over costs the game a copy of its window, so the
+//! pool has one buffer and the newest frame is held in it until the encoder
+//! asks for input and the frame rate allows another: while a frame is held,
+//! Windows copies nothing. A frame is converted only when it will be encoded.
 
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
@@ -221,8 +226,15 @@ struct Encoder {
     name: String,
     /// NeedInput events not yet answered
     wanted: u32,
-    /// A converted frame waiting for the encoder to ask
-    queued: Option<IMFSample>,
+}
+
+/// The newest frame, still in the pool's one buffer.
+struct Held {
+    frame: Direct3D11CaptureFrame,
+    /// SystemRelativeTime, in 100 ns units
+    time: i64,
+    /// When the frame rate allows it to be encoded
+    ready: Instant,
 }
 
 struct Capture {
@@ -240,6 +252,7 @@ struct Capture {
     crop: RECT,
     processor: Option<Processor>,
     encoder: Encoder,
+    held: Option<Held>,
     pump: Option<JoinHandle<()>>,
     clock: Clock,
     pacer: Pacer,
@@ -256,12 +269,10 @@ struct Capture {
 #[derive(Default)]
 struct Tally {
     arrived: u64,
-    /// Over the frame rate cap
+    /// Held back by the frame rate cap before being encoded
     paced: u64,
     /// Every NV12 surface still with the encoder
     no_surface: u64,
-    /// Replaced by a newer frame before the encoder asked for one
-    superseded: u64,
     encoded: u64,
 }
 
@@ -455,7 +466,6 @@ impl Encoder {
                 output_id: outputs[0],
                 name,
                 wanted: 0,
-                queued: None,
             })
         }
     }
@@ -563,7 +573,7 @@ impl Capture {
             let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
                 &winrt_device,
                 DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                2,
+                1,
                 pool_size,
             )
             .map_err(fail("capture the window"))?;
@@ -639,6 +649,7 @@ impl Capture {
                 crop,
                 processor: None,
                 encoder,
+                held: None,
                 pump,
                 clock,
                 pacer,
@@ -658,20 +669,18 @@ impl Capture {
         let mut checked = Instant::now();
         let mut draining: Option<Instant> = None;
         loop {
-            match inbox.recv_timeout(Duration::from_millis(250)) {
+            match inbox.recv_timeout(self.idle_wait()) {
                 Ok(Msg::Frame(frame)) => {
                     if draining.is_none() && !self.failed {
-                        let result = self.on_frame(&frame);
+                        let result = self.hold(frame);
                         self.count(result, on_event);
+                    } else {
+                        let _ = frame.Close();
                     }
-                    let _ = frame.Close();
                 }
                 Ok(Msg::Encoder(kind)) => {
                     if kind == METransformNeedInput.0 as u32 {
-                        if draining.is_none() {
-                            let result = self.on_need_input();
-                            self.count(result, on_event);
-                        }
+                        self.encoder.wanted += 1;
                     } else if kind == METransformHaveOutput.0 as u32 {
                         let result = self.on_output();
                         self.count(result, on_event);
@@ -693,6 +702,12 @@ impl Capture {
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
+            }
+            if draining.is_none()
+                && !self.failed
+                && let Some(result) = self.feed()
+            {
+                self.count(result, on_event);
             }
             if !closed && checked.elapsed() >= Duration::from_secs(1) {
                 checked = Instant::now();
@@ -725,22 +740,77 @@ impl Capture {
                 }
                 if self.failures >= MAX_FAILURES && !self.failed {
                     self.failed = true;
+                    // Nothing is encoded any more: give the pool back
+                    self.let_go();
                     on_event(CaptureEvent::Failed(e.0));
                 }
             }
         }
     }
 
-    fn on_frame(&mut self, frame: &Direct3D11CaptureFrame) -> Result<(), CaptureError> {
-        let time = frame
-            .SystemRelativeTime()
-            .map_err(fail("read a frame"))?
-            .Duration;
-        self.tally.arrived += 1;
-        if !self.pacer.accept(time) {
-            self.tally.paced += 1;
-            return Ok(());
+    /// How long the loop may sleep: until the held frame is due when the
+    /// encoder is waiting for it, else a while.
+    fn idle_wait(&self) -> Duration {
+        match &self.held {
+            Some(held) if self.encoder.wanted > 0 => {
+                held.ready.saturating_duration_since(Instant::now())
+            }
+            _ => Duration::from_millis(250),
         }
+    }
+
+    /// Keeps a new frame in the pool until [`Self::feed`] encodes it.
+    fn hold(&mut self, frame: Direct3D11CaptureFrame) -> Result<(), CaptureError> {
+        self.tally.arrived += 1;
+        let time = match frame.SystemRelativeTime() {
+            Ok(time) => time.Duration,
+            Err(e) => {
+                let _ = frame.Close();
+                return Err(fail("read a frame")(e));
+            }
+        };
+        let early = self.pacer.early_by(time);
+        if early > 0 {
+            self.tally.paced += 1;
+        }
+        let ready = Instant::now() + Duration::from_nanos(early as u64 * 100);
+        // The pool has one buffer, so a frame is never held twice; a frame
+        // from before a resize is let go
+        if let Some(old) = self.held.replace(Held { frame, time, ready }) {
+            let _ = old.frame.Close();
+        }
+        Ok(())
+    }
+
+    /// Gives the held frame's buffer back to the pool unencoded.
+    fn let_go(&mut self) {
+        if let Some(held) = self.held.take() {
+            let _ = held.frame.Close();
+        }
+    }
+
+    /// Encodes the held frame once the encoder wants input and the frame rate
+    /// allows it, then lets Windows fill the pool again. None when there was
+    /// nothing to do.
+    fn feed(&mut self) -> Option<Result<(), CaptureError>> {
+        if self.encoder.wanted == 0 {
+            return None;
+        }
+        if self.held.as_ref()?.ready > Instant::now() {
+            return None;
+        }
+        let held = self.held.take()?;
+        let result = self.encode_frame(&held.frame, held.time);
+        let _ = held.frame.Close();
+        Some(result)
+    }
+
+    fn encode_frame(
+        &mut self,
+        frame: &Direct3D11CaptureFrame,
+        time: i64,
+    ) -> Result<(), CaptureError> {
+        self.pacer.take(time);
         let content = frame.ContentSize().map_err(fail("read a frame"))?;
         if content != self.pool_size && content.Width > 0 && content.Height > 0 {
             // The window was resized: capture at its new size, scale into the
@@ -749,7 +819,7 @@ impl Capture {
                 .Recreate(
                     &self.winrt_device,
                     DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                    2,
+                    1,
                     content,
                 )
                 .map_err(fail("follow the window's new size"))?;
@@ -784,30 +854,8 @@ impl Capture {
                 .and_then(|()| sample.SetSampleDuration(10_000_000 / i64::from(self.fps)))
                 .map_err(fail("stamp a frame"))?;
         }
-        if self.encoder.wanted > 0 {
-            self.encoder.wanted -= 1;
-            self.submit(&sample, pts_us)
-        } else {
-            // The newest frame waits; an older one waiting is dropped
-            if self.encoder.queued.replace(sample).is_some() {
-                self.tally.superseded += 1;
-            }
-            Ok(())
-        }
-    }
-
-    fn on_need_input(&mut self) -> Result<(), CaptureError> {
-        match self.encoder.queued.take() {
-            Some(sample) => {
-                // SAFETY: plain query on our own sample
-                let pts_us = unsafe { sample.GetSampleTime() }.unwrap_or(0) / 10;
-                self.submit(&sample, pts_us)
-            }
-            None => {
-                self.encoder.wanted += 1;
-                Ok(())
-            }
-        }
+        self.encoder.wanted -= 1;
+        self.submit(&sample, pts_us)
     }
 
     fn submit(&mut self, sample: &IMFSample, pts_us: i64) -> Result<(), CaptureError> {
@@ -1120,9 +1168,9 @@ impl Capture {
     }
 
     fn begin_drain(&mut self) {
+        self.let_go();
         let _ = self.session.Close();
         let _ = self.pool.Close();
-        self.encoder.queued = None;
         let transform = &self.encoder.transform;
         // SAFETY: plain COM calls
         unsafe {
@@ -1132,6 +1180,7 @@ impl Capture {
     }
 
     fn shut_down(&mut self, drained: bool) {
+        self.let_go();
         let _ = self.session.Close();
         let _ = self.pool.Close();
         let transform = &self.encoder.transform;
@@ -1150,8 +1199,8 @@ impl Capture {
         }
         let t = &self.tally;
         crate::log::info(format!(
-            "recording: {} stopped: the window delivered {} frames, {} encoded, {} over the frame rate, {} with no free surface, {} replaced by a newer one",
-            self.encoder.name, t.arrived, t.encoded, t.paced, t.no_surface, t.superseded
+            "recording: {} stopped: the window delivered {} frames, {} encoded, {} held back for the frame rate, {} with no free surface",
+            self.encoder.name, t.arrived, t.encoded, t.paced, t.no_surface
         ));
     }
 }

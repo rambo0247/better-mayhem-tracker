@@ -34,9 +34,8 @@ impl Clock {
 }
 
 /// Holds a capture to a frame rate: the window repaints as fast as the
-/// display, which may be faster. A frame is kept when it is at most a quarter
-/// interval early for its slot, so a 60 Hz source at a 30 fps cap keeps every
-/// other frame and jitter never drops a frame at the cap.
+/// display, which may be faster. A frame more than a quarter interval early
+/// for its slot waits until then, so jitter never costs a frame at the cap.
 #[derive(Debug)]
 pub struct Pacer {
     interval: i64,
@@ -56,23 +55,21 @@ impl Pacer {
         self.interval
     }
 
-    pub fn accept(&mut self, time_100ns: i64) -> bool {
-        let Some(next) = self.next else {
-            self.next = Some(time_100ns + self.interval);
-            return true;
-        };
-        if time_100ns + self.interval / 4 < next {
-            return false;
-        }
+    /// How long, in 100 ns units, a frame stamped `time_100ns` waits for its
+    /// slot.
+    pub fn early_by(&self, time_100ns: i64) -> i64 {
+        self.next
+            .map_or(0, |next| (next - self.interval / 4 - time_100ns).max(0))
+    }
+
+    /// Takes the frame stamped `time_100ns` for the next slot.
+    pub fn take(&mut self, time_100ns: i64) {
         // A slot missed (the window paused painting) restarts the schedule
         // from this frame rather than letting a burst catch up
-        let next = next + self.interval;
-        self.next = Some(if next <= time_100ns {
-            time_100ns + self.interval
-        } else {
-            next
+        self.next = Some(match self.next {
+            Some(next) if next + self.interval > time_100ns => next + self.interval,
+            _ => time_100ns + self.interval,
         });
-        true
     }
 }
 
@@ -102,32 +99,64 @@ mod tests {
         assert_eq!(clock.micros(29_999_995), -1);
     }
 
-    fn kept(fps: u32, source_hz: f64, seconds: f64) -> usize {
+    /// Frames taken in `seconds` from a source painting at `source_hz`, as a
+    /// capture holding one frame sees it: after a frame is taken, the next is
+    /// the first paint from then on, and it waits for its slot.
+    fn taken(fps: u32, source_hz: f64, seconds: f64) -> usize {
         let mut pacer = Pacer::new(fps);
         let period = 10_000_000.0 / source_hz;
-        let frames = (seconds * source_hz) as usize;
-        (0..frames)
-            .filter(|n| pacer.accept((*n as f64 * period) as i64))
-            .count()
+        let end = (seconds * 10_000_000.0) as i64;
+        let mut free_from = 0;
+        let mut count = 0;
+        for n in 0.. {
+            let paint = (f64::from(n) * period) as i64;
+            if paint >= end {
+                break;
+            }
+            if paint < free_from {
+                continue;
+            }
+            free_from = paint + pacer.early_by(paint);
+            if free_from >= end {
+                break;
+            }
+            pacer.take(paint);
+            count += 1;
+        }
+        count
     }
 
     #[test]
     fn caps_a_faster_source_to_the_frame_rate() {
-        assert_eq!(kept(30, 60.0, 10.0), 300);
-        assert_eq!(kept(60, 60.0, 10.0), 600);
-        let at_144 = kept(60, 144.0, 10.0);
-        assert!((590..=610).contains(&at_144), "{at_144}");
+        let at_30 = taken(30, 60.0, 10.0);
+        assert!((299..=301).contains(&at_30), "{at_30}");
+        assert_eq!(taken(60, 60.0, 10.0), 600);
+        let at_144 = taken(60, 144.0, 10.0);
+        assert!((590..=601).contains(&at_144), "{at_144}");
+        let at_240 = taken(60, 240.0, 10.0);
+        assert!((590..=601).contains(&at_240), "{at_240}");
         // A slower source keeps every frame
-        assert_eq!(kept(60, 24.0, 10.0), 240);
+        assert_eq!(taken(60, 24.0, 10.0), 240);
+    }
+
+    #[test]
+    fn an_early_frame_waits_for_its_slot() {
+        let mut pacer = Pacer::new(60);
+        assert_eq!(pacer.early_by(0), 0);
+        pacer.take(0);
+        // The next slot is at 166_666; a quarter interval early is on time
+        assert_eq!(pacer.early_by(125_000), 0);
+        assert_eq!(pacer.early_by(25_000), 100_000);
     }
 
     #[test]
     fn a_pause_does_not_release_a_burst() {
         let mut pacer = Pacer::new(30);
-        assert!(pacer.accept(0));
+        pacer.take(0);
         // Two seconds without paint, then 60 Hz again
-        assert!(pacer.accept(20_000_000));
-        assert!(!pacer.accept(20_166_666));
-        assert!(pacer.accept(20_333_333));
+        assert_eq!(pacer.early_by(20_000_000), 0);
+        pacer.take(20_000_000);
+        assert!(pacer.early_by(20_166_666) > 0);
+        assert_eq!(pacer.early_by(20_333_333), 0);
     }
 }
