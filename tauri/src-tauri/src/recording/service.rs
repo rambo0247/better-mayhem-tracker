@@ -109,6 +109,7 @@ impl RecordingService {
             session: None,
             window: None,
             client_gone: false,
+            in_game: false,
             awaiting_game_id: false,
         };
         std::thread::Builder::new()
@@ -218,6 +219,8 @@ struct Worker {
     window: Option<WindowInfo>,
     /// The client's last word was that it went away
     client_gone: bool,
+    /// The client's last word was that a game is on
+    in_game: bool,
     /// The client says a game is on but hasn't named it yet: the status can
     /// arrive before the gameflow session that carries the game's id
     awaiting_game_id: bool,
@@ -323,12 +326,19 @@ impl Worker {
             } else {
                 RecordingStatus::Off
             });
+            // Switched on mid-game: record the rest of it
+            if enabled && self.in_game {
+                self.client(LcuStatus::Ingame);
+            }
         }
     }
 
     fn client(&mut self, status: LcuStatus) {
         self.awaiting_game_id = false;
         self.client_gone = status == LcuStatus::Disconnected;
+        if status != LcuStatus::Connecting {
+            self.in_game = status == LcuStatus::Ingame;
+        }
         let input = match status {
             LcuStatus::Ingame => {
                 let game_id = self.env.live_game_id();
@@ -951,12 +961,14 @@ mod tests {
         saved: Mutex<Sender<i64>>,
         /// Lookups of the game's id that answer none before one answers 42
         unnamed_lookups: AtomicUsize,
+        /// The Settings switch
+        enabled: AtomicBool,
     }
 
     impl RecordingEnv for TestEnv {
         fn settings(&self) -> RecordingSettings {
             RecordingSettings {
-                enabled: true,
+                enabled: self.enabled.load(Ordering::SeqCst),
                 keep: Keep::Both,
                 ..Default::default()
             }
@@ -997,6 +1009,7 @@ mod tests {
             statuses: Mutex::default(),
             saved: Mutex::new(tx),
             unnamed_lookups: AtomicUsize::new(0),
+            enabled: AtomicBool::new(true),
         });
         (env, rx)
     }
@@ -1221,6 +1234,51 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         assert_eq!(quiet.status(), RecordingStatus::Ready);
         drop(service);
+    }
+
+    /// Recording switched on in the middle of a game records the rest of it.
+    #[test]
+    fn a_game_already_on_is_recorded_once_recording_is_switched_on() {
+        let (env, _saved) = env("switched-on");
+        env.enabled.store(false, Ordering::SeqCst);
+        let recorder = Arc::new(FakeRecorder::new(PermissionState::Granted, 1));
+        let service = RecordingService::start(recorder.clone(), env.clone());
+        service.client_status(LcuStatus::Ingame);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(
+            recorder.starts.load(Ordering::SeqCst),
+            0,
+            "recording is off"
+        );
+        assert_eq!(service.status(), RecordingStatus::Off);
+        env.enabled.store(true, Ordering::SeqCst);
+        service.settings_changed();
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while service.status() != (RecordingStatus::Recording { game_id: 42 }) {
+            assert!(
+                Instant::now() < deadline,
+                "never started: {:?}",
+                service.status()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Out of the game, switching it on starts nothing
+        let (idle, _saved) = super::tests::env("switched-on-idle");
+        idle.enabled.store(false, Ordering::SeqCst);
+        let recorder = Arc::new(FakeRecorder::new(PermissionState::Granted, 1));
+        let quiet = RecordingService::start(recorder.clone(), idle.clone());
+        quiet.client_status(LcuStatus::Ingame);
+        quiet.client_status(LcuStatus::Connected);
+        // Both read while the switch is still off
+        std::thread::sleep(Duration::from_millis(500));
+        idle.enabled.store(true, Ordering::SeqCst);
+        quiet.settings_changed();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(recorder.starts.load(Ordering::SeqCst), 0);
+        assert_eq!(quiet.status(), RecordingStatus::Ready);
+        drop(service);
+        std::fs::remove_dir_all(&env.dir).ok();
+        std::fs::remove_dir_all(&idle.dir).ok();
     }
 
     /// A force-quit mid-game leaves the fragmented capture and its sidecar;
