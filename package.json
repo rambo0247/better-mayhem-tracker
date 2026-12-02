@@ -15,6 +15,7 @@
     "parity"
   ],
   "scripts": {
+    "prepare": "git config core.hooksPath .githooks",
     "build": "bun run --filter ./tauri build",
     "tauri": "bun run --filter ./tauri tauri",
     "lint": "bun run --filter ./tauri --filter ./parity lint",

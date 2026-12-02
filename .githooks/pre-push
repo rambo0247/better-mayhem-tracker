@@ -1,0 +1,3 @@
+#!/bin/sh
+# Git runs this before a push; the checks live in pre-push.ts
+exec bun "$(git rev-parse --show-toplevel)/.githooks/pre-push.ts" "$@"
