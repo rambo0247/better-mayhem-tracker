@@ -7,10 +7,10 @@
     "dev": "vite",
     "build": "vite build",
     "tauri": "bunx tauri",
-    "lint": "bun lint --flavor eslint --max-warnings 0",
+    "lint": "bun lint --max-warnings 0",
     "fmt": "bun fmt",
     "fmt:check": "bun fmt --check",
-    "typecheck": "bunx tsc --noEmit",
+    "typecheck": "bun check",
     "test": "bun test && SOLID_BUILD=production bun test",
     "gen:augments": "node scripts/generate-augment-descriptions.mjs",
     "deps:report": "bun scripts/deps-report.ts"
@@ -36,7 +36,6 @@
     "eslint-plugin-solid": "0.20.1",
     "happy-dom": "21.0.4",
     "tailwindcss": "4.3.5",
-    "typescript": "7.1.0-dev.20261121.1",
     "vite": "8.4.0-beta.1"
   }
 }

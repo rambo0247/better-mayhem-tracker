@@ -1,8 +1,0 @@
-{
-  "ignorePatterns": [
-    "parity/goldens/data/**",
-    "parity/snapshots/fixture/**",
-    "tauri/src/bindings.ts",
-    "tauri/src-tauri/vendor/tauri-runtime-wry/**"
-  ]
-}

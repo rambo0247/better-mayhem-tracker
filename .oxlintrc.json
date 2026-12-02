@@ -1,7 +1,0 @@
-{
-  "plugins": ["import"],
-  "categories": {
-    "correctness": "error"
-  },
-  "ignorePatterns": ["node_modules", "tauri", "parity"]
-}

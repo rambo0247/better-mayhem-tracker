@@ -21,9 +21,7 @@ export function isTrackedQueue(queueId: number | null): boolean {
 }
 
 export type PageView =
-  | { kind: "loading" }
-  | { kind: "live" }
-  | { kind: "recap"; target: number | null };
+  { kind: "loading" } | { kind: "live" } | { kind: "recap"; target: number | null };
 
 // Nothing has been asked yet, as opposed to asked and answered with no game.
 // Otherwise the page is the live scoreboard while a match runs and the recap

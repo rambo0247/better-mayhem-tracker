@@ -41,8 +41,7 @@ const settle = async () => {
 };
 const button = (label: string) =>
   [...host.querySelectorAll("button")].find((b) => b.textContent?.includes(label)) as
-    | HTMLButtonElement
-    | undefined;
+    HTMLButtonElement | undefined;
 
 beforeEach(() => {
   fake.reset();

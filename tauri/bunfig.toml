@@ -7,6 +7,9 @@ version = 2
 
 [lint.categories]
 correctness = "error"
+suspicious = "error"
+perf = "error"
+pedantic = "error"
 
 [lint.rules]
 "solid/jsx-no-duplicate-props" = "error"
@@ -41,9 +44,76 @@ correctness = "error"
 "solid/no-browser-globals-in-server-function" = "error"
 "solid-input-events/no-onchange-on-text-input" = "error"
 
+
+# Off: rules from the suspicious, perf and pedantic categories this code breaks today.
+# Every other rule in them is on. Fix the code and delete a line to turn its rule on.
+"@typescript-eslint/consistent-return" = "off"
+"@typescript-eslint/no-confusing-void-expression" = "off"
+"@typescript-eslint/no-deprecated" = "off"
+"@typescript-eslint/no-loop-func" = "off"
+"@typescript-eslint/no-misused-promises" = "off"
+"@typescript-eslint/no-redeclare" = "off"
+"@typescript-eslint/no-shadow" = "off"
+"@typescript-eslint/no-unnecessary-boolean-literal-compare" = "off"
+"@typescript-eslint/no-unnecessary-template-expression" = "off"
+"@typescript-eslint/no-unnecessary-type-assertion" = "off"
+"@typescript-eslint/no-unnecessary-type-parameters" = "off"
+"@typescript-eslint/no-unsafe-argument" = "off"
+"@typescript-eslint/no-unsafe-assignment" = "off"
+"@typescript-eslint/no-unsafe-call" = "off"
+"@typescript-eslint/no-unsafe-member-access" = "off"
+"@typescript-eslint/no-unsafe-return" = "off"
+"@typescript-eslint/no-unsafe-type-assertion" = "off"
+"@typescript-eslint/prefer-nullish-coalescing" = "off"
+"@typescript-eslint/prefer-readonly-parameter-types" = "off"
+"@typescript-eslint/require-await" = "off"
+"@typescript-eslint/strict-boolean-expressions" = "off"
+"@typescript-eslint/strict-void-return" = "off"
+"@typescript-eslint/switch-exhaustiveness-check" = "off"
+"accessor-pairs" = "off"
+"eqeqeq" = "off"
+"import/max-dependencies" = "off"
+"import/no-unassigned-import" = "off"
+"max-lines" = "off"
+"max-lines-per-function" = "off"
+"no-await-in-loop" = "off"
+"no-negated-condition" = "off"
+"no-promise-executor-return" = "off"
+"no-shadow" = "off"
+"no-underscore-dangle" = "off"
+"no-unmodified-loop-condition" = "off"
+"oxc/no-map-spread" = "off"
+"promise/always-return" = "off"
+"require-unicode-regexp" = "off"
+"sort-vars" = "off"
+"unicorn/consistent-function-scoping" = "off"
+"unicorn/escape-case" = "off"
+"unicorn/explicit-length-check" = "off"
+"unicorn/no-array-callback-reference" = "off"
+"unicorn/no-array-reverse" = "off"
+"unicorn/no-array-sort" = "off"
+"unicorn/no-negated-condition" = "off"
+"unicorn/no-useless-undefined" = "off"
+"unicorn/prefer-array-find" = "off"
+"unicorn/prefer-at" = "off"
+"unicorn/prefer-code-point" = "off"
+"unicorn/prefer-dom-node-dataset" = "off"
+"unicorn/prefer-import-meta-properties" = "off"
+"unicorn/prefer-number-coercion" = "off"
+"unicorn/prefer-query-selector" = "off"
+"unicorn/prefer-set-has" = "off"
+"unicorn/prefer-single-call" = "off"
+"unicorn/prefer-string-replace-all" = "off"
+"unicorn/prefer-top-level-await" = "off"
 [fmt]
 printWidth = 100
-ignorePatterns = ["dist/", "src-tauri/target/", "src-tauri/gen/", "src/bindings.ts"]
+ignorePatterns = [
+  "dist/",
+  "src-tauri/target/",
+  "src-tauri/gen/",
+  "src-tauri/vendor/",
+  "src/bindings.ts",
+]
 
 [test]
 preload = ["./test/setup.ts"]
