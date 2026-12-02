@@ -29,3 +29,33 @@ left behind fails on some seed. The output prints the seed; replay it with
   Files a test copies from a fixture are dated now, since the asset cache dates its
   copies on the wall clock (`copy_dir` in `tests/golden.rs`).
 
+## CI budgets
+
+Every CI job has a budget, counted from the start of its setup, and its last step
+(`.github/ci/budget.sh`) fails the job when it ran over. A job whose Rust cache
+restored on its exact key is held to the warm budget. One that rebuilt its
+dependencies, after a change to the lockfile, the toolchain or `ci.yml`, is held to
+the cold one. `timeout-minutes` stops a job that hangs.
+
+| Job     | warm    | cold    | timeout |
+| ------- | ------- | ------- | ------- |
+| changes | none    | none    | 3 min   |
+| js      | 120 s   | 120 s   | 5 min   |
+| release | 660 s   | 1300 s  | 26 min  |
+| test    | 660 s   | 900 s   | 20 min  |
+| driver  | 480 s   | 900 s   | 20 min  |
+| lint    | 420 s   | 1650 s  | 32 min  |
+| guards  | 480 s   | 1400 s  | 28 min  |
+
+Each budget is one and a half times the slowest run measured on the branch's CI, the
+same for macOS and Windows: warm from the runs that restored their exact key, cold
+from the first run, which built every dependency. Each timeout is the cold budget
+plus a few minutes. The slowest runs measured were on the slowest macOS runners
+seen, which took up to twice as long as others for the same work. Time spent
+waiting for a runner is not counted: the free plan runs 5 macOS jobs at once, and
+GitHub has queued them for 5 to 10 minutes and sometimes cancelled one it never
+started.
+
+A job over budget has slowed down. Find out why before raising its budget, and
+change the number here and in `ci.yml` together. Never meet a budget by skipping,
+retrying or loosening a check.

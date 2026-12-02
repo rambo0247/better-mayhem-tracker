@@ -28,6 +28,7 @@ jobs:
   changes:
     if: github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
     steps:
@@ -50,6 +51,7 @@ jobs:
   # Lint, format and types read the same on every OS
   js:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
@@ -70,6 +72,9 @@ jobs:
         working-directory: tauri/src-tauri
         run: rustup toolchain install && cargo fmt --check
 
+      - name: Within budget
+        run: sh .github/ci/budget.sh 120 120 true
+
   # The release's own build, as release.yml makes it for Apple silicon and Windows:
   # the shipped binary holds nothing only a debug or parity build may, and the
   # package is made, carries the identity the updater and the data folder depend
@@ -86,6 +91,7 @@ jobs:
             exe: "src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Better Mayhem Tracker.app/Contents/MacOS/Better Mayhem Tracker"
           - os: windows-latest
             exe: "../release-assets/BetterMayhemTracker.exe"
+    timeout-minutes: 26
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -153,6 +159,10 @@ jobs:
           key: ${{ steps.setup.outputs.rust-key }}
           hit: ${{ steps.setup.outputs.rust-hit }}
 
+      - name: Within budget
+        working-directory: .
+        run: sh .github/ci/budget.sh 660 1300 "${{ steps.setup.outputs.rust-hit }}"
+
   # The page's tests and Rust's, debug profile, and the app built as the parity
   # driver runs it, launched on this runner
   test:
@@ -167,6 +177,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
+    timeout-minutes: 20
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -266,6 +277,10 @@ jobs:
           key: ${{ steps.setup.outputs.rust-key }}
           hit: ${{ steps.setup.outputs.rust-hit }}
 
+      - name: Within budget
+        working-directory: .
+        run: sh .github/ci/budget.sh 660 900 "${{ steps.setup.outputs.rust-hit }}"
+
   # Rust's tests with the parity driver, which plain tests never compile
   driver:
     needs: changes
@@ -279,6 +294,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
+    timeout-minutes: 20
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -311,6 +327,10 @@ jobs:
           key: ${{ steps.setup.outputs.rust-key }}
           hit: ${{ steps.setup.outputs.rust-hit }}
 
+      - name: Within budget
+        working-directory: .
+        run: sh .github/ci/budget.sh 480 900 "${{ steps.setup.outputs.rust-hit }}"
+
   # Every lint Rust's features and profiles need, and the features a release must refuse
   lint:
     needs: changes
@@ -324,6 +344,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
+    timeout-minutes: 32
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -385,6 +406,10 @@ jobs:
           key: ${{ steps.setup.outputs.rust-key }}
           hit: ${{ steps.setup.outputs.rust-hit }}
 
+      - name: Within budget
+        working-directory: .
+        run: sh .github/ci/budget.sh 420 1650 "${{ steps.setup.outputs.rust-hit }}"
+
   # Builds a hostile profile could make, each in its own target folder
   guards:
     needs: changes
@@ -393,6 +418,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
+    timeout-minutes: 28
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -499,3 +525,7 @@ jobs:
         with:
           key: ${{ steps.setup.outputs.rust-key }}
           hit: ${{ steps.setup.outputs.rust-hit }}
+
+      - name: Within budget
+        working-directory: .
+        run: sh .github/ci/budget.sh 480 1400 "${{ steps.setup.outputs.rust-hit }}"
