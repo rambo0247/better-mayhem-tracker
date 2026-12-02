@@ -68,27 +68,19 @@ jobs:
         working-directory: tauri
     steps:
       - uses: actions/checkout@v4
-
-      - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: canary
+          filter: blob:none
 
-      - name: Install the pinned Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
+      # CI's release lane builds the same app from main, so its cache makes this
+      # build's dependencies a hit. A tag restores and never saves.
+      - uses: ./.github/actions/setup
+        with:
+          lane: release
 
       - name: Add the Intel target
         if: matrix.target == 'x86_64-apple-darwin'
         working-directory: tauri/src-tauri
         run: rustup target add x86_64-apple-darwin
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: tauri/src-tauri
-          key: release-${{ matrix.target }}
-
-      - name: Install
-        working-directory: .
-        run: bun install --frozen-lockfile
 
       # Before the slow steps, so a release that would not compile fails early. Both
       # mac builds share the source, so one of them checks it.
