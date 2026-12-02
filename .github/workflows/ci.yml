@@ -21,6 +21,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # On a branch other than main, what its changes since main can break. Main
+  # skips this job, and a skipped job leaves every scope empty, so main runs
+  # everything. A docs-only branch runs only the JS checks; a page-only branch
+  # skips the Rust-only jobs (scope.sh).
+  changes:
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      scope: ${{ steps.scope.outputs.scope }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+          fetch-depth: 0
+
+      - id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+        run: |
+          scope=full
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
+            scope=$(sh .github/ci/scope.sh "$BASE" "$GITHUB_SHA")
+          fi
+          echo "scope: $scope"
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+
   # Lint, format and types read the same on every OS
   js:
     runs-on: ubuntu-latest
@@ -50,6 +76,8 @@ jobs:
   # on, starts from a temp folder, and on macOS survives the updater's bundle swap.
   release:
     name: release (${{ matrix.os }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result != 'failure' && needs.changes.outputs.scope != 'docs' }}
     strategy:
       fail-fast: false
       matrix:
@@ -128,6 +156,8 @@ jobs:
   # The page's tests and Rust's, debug profile, and the app built as the parity
   # driver runs it, launched on this runner
   test:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result != 'failure' && needs.changes.outputs.scope != 'docs' }}
     # No debuginfo: these builds are run and linted, never debugged, and it cut
     # the crate's test build by a fifth on Windows and a tenth on macOS (lab)
     env:
@@ -168,6 +198,7 @@ jobs:
 
       # Random order, as the page's tests run: the seed is in the output
       - name: Rust test
+        if: needs.changes.outputs.scope != 'js'
         working-directory: tauri/src-tauri
         run: cargo test -- -Z unstable-options --shuffle
 
@@ -237,6 +268,8 @@ jobs:
 
   # Rust's tests with the parity driver, which plain tests never compile
   driver:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result != 'failure' && needs.changes.outputs.scope != 'docs' && needs.changes.outputs.scope != 'js' }}
     # No debuginfo: these builds are run and linted, never debugged, and it cut
     # the crate's test build by a fifth on Windows and a tenth on macOS (lab)
     env:
@@ -280,6 +313,8 @@ jobs:
 
   # Every lint Rust's features and profiles need, and the features a release must refuse
   lint:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result != 'failure' && needs.changes.outputs.scope != 'docs' && needs.changes.outputs.scope != 'js' }}
     # No debuginfo: these builds are run and linted, never debugged, and it cut
     # the crate's test build by a fifth on Windows and a tenth on macOS (lab)
     env:
@@ -352,6 +387,8 @@ jobs:
 
   # Builds a hostile profile could make, each in its own target folder
   guards:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result != 'failure' && needs.changes.outputs.scope != 'docs' && needs.changes.outputs.scope != 'js' }}
     strategy:
       fail-fast: false
       matrix:
