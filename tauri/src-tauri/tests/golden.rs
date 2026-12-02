@@ -499,8 +499,120 @@ fn call_within(
 type Listing = BTreeMap<String, (u64, SystemTime)>;
 
 /// Size and modification time per file under the data root, to find what a
-/// call wrote without hashing the database on every case.
+/// call wrote without hashing the database on every case. Every case lists it
+/// twice, and on macOS a stat per file of the fixture's art was most of the
+/// replay, so there one call reads a whole folder's entries.
+#[cfg(not(target_os = "macos"))]
 fn listing(root: &Path) -> Listing {
+    walked(root)
+}
+
+#[cfg(target_os = "macos")]
+fn listing(root: &Path) -> Listing {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::time::UNIX_EPOCH;
+
+    fn read<T: Copy>(bytes: &[u8]) -> T {
+        assert!(
+            bytes.len() >= size_of::<T>(),
+            "an entry shorter than its attributes"
+        );
+        // SAFETY: the length is checked, and T is a plain C struct or integer
+        unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast()) }
+    }
+
+    fn walk(prefix: &str, dir: &Path, out: &mut Listing) {
+        let path = CString::new(dir.as_os_str().as_bytes()).expect("a path without NUL");
+        // SAFETY: a valid C string, and the descriptor is closed below
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
+        assert!(
+            fd >= 0,
+            "open {}: {}",
+            dir.display(),
+            std::io::Error::last_os_error()
+        );
+        let mut attrs: libc::attrlist = unsafe { std::mem::zeroed() };
+        attrs.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+        attrs.commonattr = libc::ATTR_CMN_RETURNED_ATTRS
+            | libc::ATTR_CMN_NAME
+            | libc::ATTR_CMN_OBJTYPE
+            | libc::ATTR_CMN_MODTIME;
+        attrs.fileattr = libc::ATTR_FILE_DATALENGTH;
+        let mut buffer = vec![0u8; 256 * 1024];
+        loop {
+            // SAFETY: the attribute list and the buffer outlive the call, which
+            // writes at most buffer.len() bytes
+            let count = unsafe {
+                libc::getattrlistbulk(
+                    fd,
+                    (&raw mut attrs).cast(),
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                    0,
+                )
+            };
+            assert!(
+                count >= 0,
+                "list {}: {}",
+                dir.display(),
+                std::io::Error::last_os_error()
+            );
+            if count == 0 {
+                break;
+            }
+            let mut at = 0;
+            for _ in 0..count {
+                // Each entry: its length, the attributes returned, then each
+                // asked-for attribute in order (getattrlistbulk(2))
+                let entry = &buffer[at..];
+                let length = read::<u32>(entry) as usize;
+                let mut field = size_of::<u32>();
+                let returned: libc::attribute_set_t = read(&entry[field..]);
+                field += size_of::<libc::attribute_set_t>();
+                let name: libc::attrreference_t = read(&entry[field..]);
+                let start = field + name.attr_dataoffset as usize;
+                // The length counts the name's NUL
+                let name = &entry[start..start + name.attr_length as usize - 1];
+                let name = std::str::from_utf8(name).expect("a UTF-8 file name");
+                field += size_of::<libc::attrreference_t>();
+                let kind: u32 = read(&entry[field..]);
+                field += size_of::<u32>();
+                let modified: libc::timespec = read(&entry[field..]);
+                field += size_of::<libc::timespec>();
+                let key = if prefix.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                // VDIR in sys/vnode.h
+                if kind == 2 {
+                    walk(&key, &dir.join(name), out);
+                } else {
+                    let size = if returned.fileattr & libc::ATTR_FILE_DATALENGTH != 0 {
+                        read::<u64>(&entry[field..])
+                    } else {
+                        0
+                    };
+                    let modified =
+                        UNIX_EPOCH + Duration::new(modified.tv_sec as u64, modified.tv_nsec as u32);
+                    out.insert(key, (size, modified));
+                }
+                at += length;
+            }
+        }
+        // SAFETY: opened above and closed once
+        unsafe { libc::close(fd) };
+    }
+
+    let mut out = BTreeMap::new();
+    walk("", root, &mut out);
+    out
+}
+
+/// The listing as a walk with a stat per file reads it, which the fixture's
+/// copy checks the faster listing against.
+fn walked(root: &Path) -> Listing {
     fn walk(root: &Path, dir: &Path, out: &mut Listing) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -1085,6 +1197,11 @@ fn copy_fixture(data: &Path, root: &Path) {
     {
         copy_dir(&cache, &root.join("asset-cache"));
     }
+    assert_eq!(
+        listing(root),
+        walked(root),
+        "the bulk listing reads the fixture copy as a walk does"
+    );
 }
 
 /// Points the next app built at `root`. Each app reads it when it is built.
