@@ -418,20 +418,28 @@ mod tests {
     }
 
     /// `Instant` and the host clock are one clock, so a host time read later
-    /// converts to what `t0.elapsed()` says.
+    /// converts to what `t0.elapsed()` says. Two reads are never at once, and
+    /// a busy machine can pause the thread between them, so each pair is
+    /// bracketed by `Instant` reads and the check allows exactly the time the
+    /// brackets measured, plus a millisecond for rounding.
     #[test]
     fn the_host_clock_agrees_with_instant() {
+        let us = |t0: Instant| t0.elapsed().as_micros() as i64;
         let t0 = Instant::now();
         std::thread::sleep(Duration::from_millis(30));
+        let before = us(t0);
         let clock = Clock::new(t0);
+        let reading = us(t0) - before;
         std::thread::sleep(Duration::from_millis(200));
+        let early = us(t0);
         // SAFETY: reads the host clock
         let now = unsafe { CMClock::host_time_clock().time() };
-        let elapsed = t0.elapsed().as_micros() as i64;
+        let late = us(t0);
         let mapped = clock.us(now);
+        let slack = reading + 1_000;
         assert!(
-            (mapped - elapsed).abs() < 3_000,
-            "host {mapped} us, instant {elapsed} us"
+            (early - slack..=late + slack).contains(&mapped),
+            "host {mapped} us, instant between {early} and {late} us, clock read in {reading} us"
         );
     }
 }
