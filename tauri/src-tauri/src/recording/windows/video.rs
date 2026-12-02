@@ -96,6 +96,8 @@ enum Msg {
 
 /// How long stop waits for the encoder to hand back its last frames.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
+/// How often a recording logs where its frames went.
+const TALLY_EVERY: Duration = Duration::from_secs(60);
 /// Errors in a row before a capture gives up.
 const MAX_FAILURES: u32 = 30;
 
@@ -587,10 +589,23 @@ impl Capture {
             let _ =
                 GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless)
                     .and_then(|request| request.join());
-            let _ = session.SetIsBorderRequired(false);
-            let _ = session.SetMinUpdateInterval(TimeSpan {
-                Duration: pacer.interval() * 3 / 4,
-            });
+            let border_off = session.SetIsBorderRequired(false).is_ok();
+            let capped = session
+                .SetMinUpdateInterval(TimeSpan {
+                    Duration: pacer.interval() * 3 / 4,
+                })
+                .is_ok();
+            // What this Windows lets capture skip; older builds draw a border
+            // over the game and hand over a frame at every refresh
+            crate::log::info(format!(
+                "recording: window capture with {}, {}",
+                if border_off { "no border" } else { "a border" },
+                if capped {
+                    "frames capped by Windows"
+                } else {
+                    "frames at every refresh"
+                },
+            ));
 
             let frames = posts.clone();
             pool.FrameArrived(
@@ -667,6 +682,7 @@ impl Capture {
     fn run(&mut self, inbox: &Receiver<Msg>, on_event: &(dyn Fn(CaptureEvent) + Send + Sync)) {
         let mut closed = false;
         let mut checked = Instant::now();
+        let mut reported = Instant::now();
         let mut draining: Option<Instant> = None;
         loop {
             match inbox.recv_timeout(self.idle_wait()) {
@@ -708,6 +724,11 @@ impl Capture {
                 && let Some(result) = self.feed()
             {
                 self.count(result, on_event);
+            }
+            // A recording cut short never logs its stop: count it as it goes
+            if reported.elapsed() >= TALLY_EVERY {
+                reported = Instant::now();
+                crate::log::info(format!("recording: so far {}", self.tally_line()));
             }
             if !closed && checked.elapsed() >= Duration::from_secs(1) {
                 checked = Instant::now();
@@ -1197,11 +1218,19 @@ impl Capture {
         {
             pump.join().ok();
         }
-        let t = &self.tally;
         crate::log::info(format!(
-            "recording: {} stopped: the window delivered {} frames, {} encoded, {} held back for the frame rate, {} with no free surface",
-            self.encoder.name, t.arrived, t.encoded, t.paced, t.no_surface
+            "recording: {} stopped: {}",
+            self.encoder.name,
+            self.tally_line()
         ));
+    }
+
+    fn tally_line(&self) -> String {
+        let t = &self.tally;
+        format!(
+            "the window delivered {} frames, {} encoded, {} held back for the frame rate, {} with no free surface",
+            t.arrived, t.encoded, t.paced, t.no_surface
+        )
     }
 }
 
