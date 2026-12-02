@@ -1,0 +1,1 @@
+identifier "com.better-mayhem-tracker.app" and certificate root = H"6480a8385bfdae3fb2dd35d2d3225a82190a7846"
