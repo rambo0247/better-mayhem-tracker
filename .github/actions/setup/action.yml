@@ -1,0 +1,104 @@
+name: Set up
+description: >
+  Bun, the workspace's node_modules and, for a job that compiles, the pinned Rust
+  toolchain and one lane's target folder. Caches restore everywhere and save from main.
+
+inputs:
+  lane:
+    description: The Rust lane whose target folder this job restores, or empty for no Rust
+    default: ""
+
+outputs:
+  rust-key:
+    description: The key the lane's target folder saves under
+    value: ${{ steps.rust-keys.outputs.key }}
+  rust-hit:
+    description: Whether the lane's target folder restored from its exact key
+    value: ${{ steps.target.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    # When the job started: budgets count from here (.github/ci/budget.sh), and the
+    # target folder prune tells this job's builds from older ones
+    - shell: bash
+      run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+    - uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: canary
+
+    # node_modules itself, so a hit skips resolving and linking; bun install then
+    # only confirms it matches the lockfile
+    - id: modules
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          node_modules
+          tauri/node_modules
+          parity/node_modules
+        key: modules-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+    - name: Install
+      shell: bash
+      run: bun install --frozen-lockfile
+
+    - if: github.ref == 'refs/heads/main' && steps.modules.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          node_modules
+          tauri/node_modules
+          parity/node_modules
+        key: modules-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+    - if: inputs.lane != ''
+      id: rust-keys
+      shell: bash
+      run: |
+        channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' tauri/rust-toolchain.toml)
+        echo "channel=$channel" >> "$GITHUB_OUTPUT"
+        echo "toolchain=$(rustup show home)/toolchains/$channel-$(rustc -vV | sed -n 's/^host: //p')" >> "$GITHUB_OUTPUT"
+        # ci.yml too, since its flags shape every build, and the prune, which
+        # decides what is saved: a change to either saves anew
+        echo "key=rust-v1-${{ runner.os }}-${{ inputs.lane }}-${{ hashFiles('tauri/rust-toolchain.toml', 'tauri/src-tauri/Cargo.lock', 'tauri/src-tauri/Cargo.toml', '.github/workflows/ci.yml', '.github/ci/prune-target.ts') }}" >> "$GITHUB_OUTPUT"
+
+    # The pinned nightly, so the job does not download it again
+    - if: inputs.lane != ''
+      id: toolchain
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.rust-keys.outputs.toolchain }}
+        key: toolchain-${{ runner.os }}-${{ hashFiles('tauri/rust-toolchain.toml') }}
+
+    - if: inputs.lane != '' && steps.toolchain.outputs.cache-hit != 'true'
+      name: Install the pinned Rust toolchain
+      shell: bash
+      working-directory: tauri
+      run: rustup toolchain install
+
+    - if: inputs.lane != '' && steps.toolchain.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ steps.rust-keys.outputs.toolchain }}
+        key: toolchain-${{ runner.os }}-${{ hashFiles('tauri/rust-toolchain.toml') }}
+
+    # An older key restores too: Cargo rebuilds only what changed, where
+    # rust-cache deleted every file a week old and so rebuilt everything
+    - if: inputs.lane != ''
+      id: target
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          tauri/src-tauri/target
+        key: ${{ steps.rust-keys.outputs.key }}
+        restore-keys: rust-v1-${{ runner.os }}-${{ inputs.lane }}-
+
+    - if: inputs.lane != ''
+      shell: bash
+      run: |
+        echo CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
+        echo CARGO_TERM_COLOR=always >> "$GITHUB_ENV"

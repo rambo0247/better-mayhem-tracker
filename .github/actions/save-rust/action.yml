@@ -1,0 +1,29 @@
+name: Save the Rust lane
+description: >
+  On main, when the lane's key missed, drops this repository's own crates from the
+  target folder (every push rebuilds them) and saves the rest under the key.
+
+inputs:
+  key:
+    description: The setup action's rust-key output
+    required: true
+  hit:
+    description: The setup action's rust-hit output
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - if: github.ref == 'refs/heads/main' && inputs.hit != 'true'
+      shell: bash
+      run: bun .github/ci/prune-target.ts tauri/src-tauri/target "$JOB_START"
+
+    - if: github.ref == 'refs/heads/main' && inputs.hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          tauri/src-tauri/target
+        key: ${{ inputs.key }}
