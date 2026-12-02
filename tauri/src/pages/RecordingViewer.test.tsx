@@ -57,6 +57,7 @@ const RECORDING = {
   fps: 60,
   createdAt: 1,
   hasCover: true,
+  favorite: false,
 };
 
 const game = (over: Partial<RecordedGame> = {}): RecordedGame => ({

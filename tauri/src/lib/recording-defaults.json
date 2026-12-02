@@ -25,5 +25,6 @@
   "folder": null,
   "maxStorageGb": 20,
   "deleteFirst": "fullGame",
-  "keepFullGamesDays": 7
+  "keepFullGamesDays": 7,
+  "keepFavorites": true
 }

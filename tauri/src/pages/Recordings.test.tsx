@@ -97,6 +97,7 @@ test("the grid view lists the clips and full games alone, naming each one's game
     fps: 60,
     createdAt: 1,
     hasCover: true,
+    favorite: false,
   };
   await open([...LIBRARY, game(12, { recording })]);
   [...view!.container.querySelectorAll<HTMLElement>(".seg-item")]
@@ -147,6 +148,43 @@ test("deleting a clip asks in place, and nothing is deleted until it is confirme
   expect(fake.calls).toContainEqual({ method: "deleteClip", args: [1] });
 });
 
+test("a full game can be starred, and the favorites filter finds it", async () => {
+  const recording = {
+    id: 9,
+    gameId: 12,
+    videoOffsetMs: 0,
+    durationMs: 1_100_000,
+    sizeBytes: 1,
+    width: 1920,
+    height: 1080,
+    fps: 60,
+    createdAt: 1,
+    hasCover: true,
+    favorite: false,
+  };
+  await open([...LIBRARY, game(12, { recording })]);
+  const fullGame = () => view!.container.querySelector("a[href='#/recordings/12']")!.parentElement!;
+  fake.returns.set("setRecordingFavorite", undefined);
+  // What the page reads back once the star is saved
+  fake.returns.set("getRecordedGames", [
+    ...LIBRARY,
+    game(12, { recording: { ...recording, favorite: true } }),
+  ]);
+  titled(fullGame(), "Add to favorites").click();
+  await settle();
+  expect(fake.calls).toContainEqual({ method: "setRecordingFavorite", args: [9, true] });
+  expect(titled(fullGame(), "Remove from favorites")).not.toBeNull();
+
+  [...view!.container.querySelectorAll<HTMLElement>("button")]
+    .find((b) => b.textContent?.includes("Favorites only"))!
+    .click();
+  await settle();
+  // The game with a favorite clip, and the starred full game alone
+  const games = [...view!.container.querySelectorAll("[data-game-id]")];
+  expect(games.map((g) => g.getAttribute("data-game-id"))).toEqual(["10", "12"]);
+  expect(fullGame().textContent).toContain("Full game");
+});
+
 test("favoriting, revealing and renaming go to the library", async () => {
   await open();
   titled(cards()[0]!, "Add to favorites").click();
@@ -178,6 +216,7 @@ test("a game's full recording is a card to click, with its cover and length", as
         fps: 60,
         createdAt: 1,
         hasCover: true,
+        favorite: false,
       },
     }),
   ]);
@@ -203,6 +242,7 @@ test("deleting a game removes its full game and its clips, or only the full game
     fps: 60,
     createdAt: 1,
     hasCover: true,
+    favorite: false,
   };
   const withBoth = [{ ...LIBRARY[0]!, recording }, LIBRARY[1]!];
   const row = () => view!.container.querySelector<HTMLElement>('[data-game-id="10"]')!;

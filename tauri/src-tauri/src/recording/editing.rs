@@ -227,7 +227,7 @@ mod tests {
         let size = media::write(&full, &media::read(&partial).unwrap()).unwrap();
         db.with(|conn| {
             conn.execute(
-                "INSERT INTO recordings VALUES (7, 1, ?, -60000, 10000, ?, 320, 240, 30, 0)",
+                "INSERT INTO recordings VALUES (7, 1, ?, -60000, 10000, ?, 320, 240, 30, 0, 0)",
                 params![full.display().to_string(), size as i64],
             )
         })

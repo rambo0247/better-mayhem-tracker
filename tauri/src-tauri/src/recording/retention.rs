@@ -1,7 +1,7 @@
 //! What stays on disk. Full recordings older than the setting go first; then,
 //! while the folder is over its cap, the oldest of the kind the setting picks
 //! (full recordings by default, or clips), then the oldest of the other.
-//! Favorites are never deleted. Choosing is
+//! Favorites are never deleted while the setting keeps them. Choosing is
 //! pure ([`select`]); [`apply`] deletes files before rows and [`reconcile`]
 //! drops rows whose file is gone and files no row names, so a crash part way
 //! leaves nothing the next run can't finish.
@@ -38,6 +38,8 @@ pub struct Limits {
     pub cap_bytes: u64,
     /// Over the cap, the kind that goes first
     pub first: Kind,
+    /// Favorites are never deleted
+    pub keep_favorites: bool,
 }
 
 /// The items to delete, in order.
@@ -46,11 +48,13 @@ pub fn select(items: &[Item], limits: Limits, now_ms: i64) -> Vec<Item> {
         keep_full_days,
         cap_bytes,
         first,
+        keep_favorites,
     } = limits;
+    let kept = |i: &Item| keep_favorites && i.favorite;
     let oldest_kept = now_ms - i64::from(keep_full_days) * DAY_MS;
     let mut doomed: Vec<Item> = items
         .iter()
-        .filter(|i| i.kind == Kind::FullGame && !i.favorite && i.created_at < oldest_kept)
+        .filter(|i| i.kind == Kind::FullGame && !kept(i) && i.created_at < oldest_kept)
         .cloned()
         .collect();
     let mut total: u64 = items
@@ -60,7 +64,7 @@ pub fn select(items: &[Item], limits: Limits, now_ms: i64) -> Vec<Item> {
         .sum();
     let mut candidates: Vec<&Item> = items
         .iter()
-        .filter(|i| !i.favorite && !doomed.contains(i))
+        .filter(|i| !kept(i) && !doomed.contains(i))
         .collect();
     // The kind that goes first, then the other, each oldest first
     candidates.sort_by_key(|i| (i.kind != first, i.created_at, i.id));
@@ -84,29 +88,22 @@ fn table(kind: Kind) -> &'static str {
 /// Every recording and clip the database lists.
 pub fn items(conn: &Connection) -> rusqlite::Result<Vec<Item>> {
     let mut out = Vec::new();
-    let mut stmt = conn.prepare("SELECT id, created_at, size_bytes FROM recordings")?;
-    for row in stmt.query_map([], |r| {
-        Ok(Item {
-            kind: Kind::FullGame,
-            id: r.get(0)?,
-            created_at: r.get(1)?,
-            size_bytes: r.get::<_, i64>(2)?.max(0) as u64,
-            favorite: false,
-        })
-    })? {
-        out.push(row?);
-    }
-    let mut stmt = conn.prepare("SELECT id, created_at, size_bytes, favorite FROM clips")?;
-    for row in stmt.query_map([], |r| {
-        Ok(Item {
-            kind: Kind::Clip,
-            id: r.get(0)?,
-            created_at: r.get(1)?,
-            size_bytes: r.get::<_, i64>(2)?.max(0) as u64,
-            favorite: r.get::<_, i64>(3)? != 0,
-        })
-    })? {
-        out.push(row?);
+    for kind in [Kind::FullGame, Kind::Clip] {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, created_at, size_bytes, favorite FROM {}",
+            table(kind)
+        ))?;
+        for row in stmt.query_map([], |r| {
+            Ok(Item {
+                kind,
+                id: r.get(0)?,
+                created_at: r.get(1)?,
+                size_bytes: r.get::<_, i64>(2)?.max(0) as u64,
+                favorite: r.get::<_, i64>(3)? != 0,
+            })
+        })? {
+            out.push(row?);
+        }
     }
     Ok(out)
 }
@@ -199,6 +196,13 @@ pub fn apply(
     now_ms: i64,
 ) -> rusqlite::Result<Vec<Item>> {
     reconcile(conn, folder)?;
+    trim(conn, limits, now_ms)
+}
+
+/// Deletes what [`select`] picks, without [`reconcile`]: for a change of
+/// settings, which can come while a clip is being cut and its file has no
+/// row yet.
+pub fn trim(conn: &Connection, limits: Limits, now_ms: i64) -> rusqlite::Result<Vec<Item>> {
     let doomed = select(&items(conn)?, limits, now_ms);
     for item in &doomed {
         delete(conn, item.kind, item.id)?;
@@ -227,6 +231,7 @@ mod tests {
             keep_full_days: 7,
             cap_bytes,
             first,
+            keep_favorites: true,
         }
     }
 
@@ -301,6 +306,29 @@ mod tests {
     }
 
     #[test]
+    fn a_favorite_full_game_outlives_its_days() {
+        let items = [item(Kind::FullGame, 1, 30, 900, true)];
+        assert!(select(&items, limits(u64::MAX, Kind::FullGame), NOW).is_empty());
+    }
+
+    #[test]
+    fn with_favorites_not_kept_they_go_like_any_other() {
+        let items = [
+            item(Kind::FullGame, 1, 30, 900, true),
+            item(Kind::Clip, 2, 9, 100, true),
+            item(Kind::Clip, 3, 1, 100, false),
+        ];
+        let open = Limits {
+            keep_favorites: false,
+            ..limits(150_000_000, Kind::Clip)
+        };
+        assert_eq!(
+            ids(&select(&items, open, NOW)),
+            [(Kind::FullGame, 1), (Kind::Clip, 2)]
+        );
+    }
+
+    #[test]
     fn deleted_old_games_count_toward_the_room_made() {
         let items = [
             item(Kind::FullGame, 1, 30, 900, false),
@@ -327,6 +355,37 @@ mod tests {
         path.display().to_string()
     }
 
+    /// A trim deletes what the limits pick, files and rows, and leaves a
+    /// file no row names: a clip being cut has no row yet.
+    #[test]
+    fn a_trim_deletes_the_picked_and_leaves_unnamed_files() {
+        let dir = std::env::temp_dir().join(format!("bmt-trim-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let conn = db(&dir);
+        let old = file(&dir, "games/1.mp4", 10);
+        let starred = file(&dir, "games/2.mp4", 10);
+        let cutting = file(&dir, "clips/9.mp4.tmp", 10);
+        for (id, path, favorite) in [(1, &old, 0), (2, &starred, 1)] {
+            conn.execute(
+                "INSERT INTO recordings (id, game_id, path, video_offset_ms, duration_ms,
+                   size_bytes, width, height, fps, created_at, favorite)
+                 VALUES (?, ?, ?, 0, 1000, 10, 2, 2, 60, ?, ?)",
+                params![id, id, path, NOW - 30 * DAY_MS, favorite],
+            )
+            .unwrap();
+        }
+        let gone = trim(&conn, limits(u64::MAX, Kind::FullGame), NOW).unwrap();
+        assert_eq!(ids(&gone), [(Kind::FullGame, 1)]);
+        assert!(!Path::new(&old).exists());
+        assert!(Path::new(&starred).exists());
+        assert!(Path::new(&cutting).exists());
+        let left: i64 = conn
+            .query_row("SELECT count(*) FROM recordings", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn apply_deletes_files_and_rows_keeps_clips_and_converges() {
         let dir = std::env::temp_dir().join(format!("bmt-retention-{}", std::process::id()));
@@ -341,12 +400,12 @@ mod tests {
         let orphan = file(&dir, "clips/9.mp4", 1);
         let partial = file(&dir, "games/3.partial.mp4", 1);
         conn.execute(
-            "INSERT INTO recordings VALUES (1, 1, ?, 0, 1000, 10, 2, 2, 60, ?)",
+            "INSERT INTO recordings VALUES (1, 1, ?, 0, 1000, 10, 2, 2, 60, ?, 0)",
             params![game, NOW - 9 * DAY_MS],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO recordings VALUES (4, 4, ?, 0, 1000, 10, 2, 2, 60, ?)",
+            "INSERT INTO recordings VALUES (4, 4, ?, 0, 1000, 10, 2, 2, 60, ?, 0)",
             params![kept, NOW],
         )
         .unwrap();

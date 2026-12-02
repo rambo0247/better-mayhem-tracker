@@ -20,6 +20,7 @@ use crate::recording::editing;
 use crate::recording::events::{self, GameEvent};
 use crate::recording::library::{self, Media, MediaCount, RecordedGame};
 use crate::recording::permissions::{self, AskedThisRun, Grant};
+use crate::recording::retention::Kind;
 use crate::recording::service::{RecordingService, RecordingStatus};
 use crate::recording::settings::RecordingSettings;
 use crate::recording::storage;
@@ -279,7 +280,19 @@ pub async fn set_clip_favorite<R: Runtime>(
 ) -> CommandResult<()> {
     let (clip_id, favorite) = (whole(&clip_id)?, favorite.typed().unwrap_or(false));
     db::run(&ctx, move |conn| {
-        library::set_favorite(conn, clip_id, favorite)
+        library::set_favorite(conn, Kind::Clip, clip_id, favorite)
+    })
+    .await
+}
+
+pub async fn set_recording_favorite<R: Runtime>(
+    ctx: Ctx<R>,
+    recording_id: Js<i64>,
+    favorite: Js<bool>,
+) -> CommandResult<()> {
+    let (recording_id, favorite) = (whole(&recording_id)?, favorite.typed().unwrap_or(false));
+    db::run(&ctx, move |conn| {
+        library::set_favorite(conn, Kind::FullGame, recording_id, favorite)
     })
     .await
 }

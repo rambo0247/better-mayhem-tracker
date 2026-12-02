@@ -161,6 +161,7 @@ describe("recording settings", () => {
       maxStorageGb: 50,
       deleteFirst: "clip",
       keepFullGamesDays: 3,
+      keepFavorites: false,
     };
     expect(parseRecordingSettings(JSON.stringify(full))).toEqual(full);
   });

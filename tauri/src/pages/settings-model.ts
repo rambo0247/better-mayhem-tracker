@@ -114,6 +114,8 @@ export interface RecordingSettings {
   maxStorageGb: number;
   deleteFirst: DeleteFirst;
   keepFullGamesDays: number;
+  /** Favorite clips and full games are left out of both deletions */
+  keepFavorites: boolean;
 }
 
 export const RECORDING_DEFAULTS = recordingDefaults as RecordingSettings;

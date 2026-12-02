@@ -20,7 +20,7 @@ use super::settings::{get_setting, set_setting};
 /// which is why each step checks for its column rather than assuming. A
 /// database `CREATE_TABLES` just built is also version 0, and lands on the
 /// same no-op path.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// `migrateHiddenQueues`: the old hide-Mayhem-Classic switch became a
 /// per-queue list. Writing the key even when nothing was hidden is what keeps
@@ -69,6 +69,9 @@ pub fn run_migrations(conn: &Connection, now_ms: i64) -> rusqlite::Result<()> {
     }
     if current < 5 {
         migrate_to_v5(conn)?;
+    }
+    if current < 6 {
+        migrate_to_v6(conn)?;
     }
 
     conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
@@ -272,6 +275,17 @@ fn migrate_to_v5(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(RECORDING_TABLES)
 }
 
+/// Lets a full-game recording be a favorite, as a clip can. Version 5 made
+/// the table without the column; one `RECORDING_TABLES` makes now has it.
+fn migrate_to_v6(conn: &Connection) -> rusqlite::Result<()> {
+    if !table_columns(conn, "recordings")?.contains("favorite") {
+        conn.execute_batch(
+            "ALTER TABLE recordings ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0",
+        )?;
+    }
+    Ok(())
+}
+
 pub const RECORDING_TABLES: &str = r#"
     -- Every event the running game's live feed reported, for every game the
     -- app watched, recording or not. Names stay as the feed wrote them;
@@ -306,7 +320,8 @@ pub const RECORDING_TABLES: &str = r#"
       width           INTEGER NOT NULL,
       height          INTEGER NOT NULL,
       fps             INTEGER NOT NULL,
-      created_at      INTEGER NOT NULL
+      created_at      INTEGER NOT NULL,
+      favorite        INTEGER NOT NULL DEFAULT 0
     );
 
     -- Clips cut from a game's recording. start_ms and end_ms are on that
@@ -616,6 +631,37 @@ mod tests {
 
     fn probe(conn: &Connection, sql: &str) -> rusqlite::types::Value {
         conn.query_row(sql, [], |row| row.get(0)).unwrap()
+    }
+
+    /// Version 5 made `recordings` without `favorite`: an upgrade adds it,
+    /// and the games already recorded read as not favorites.
+    #[test]
+    fn a_version_5_database_gains_recording_favorites() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(CREATE_TABLES).unwrap();
+        conn.execute_batch(&RECORDING_TABLES.replace(
+            ",\n      favorite        INTEGER NOT NULL DEFAULT 0\n    );",
+            "\n    );",
+        ))
+        .unwrap();
+        assert!(
+            !table_columns(&conn, "recordings")
+                .unwrap()
+                .contains("favorite")
+        );
+        conn.execute(
+            "INSERT INTO recordings (game_id, path, video_offset_ms, duration_ms, size_bytes,
+               width, height, fps, created_at) VALUES (1, 'a.mp4', 0, 1, 1, 1, 1, 60, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch("PRAGMA user_version = 5").unwrap();
+        run_migrations(&conn, 0).unwrap();
+        assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION);
+        assert_eq!(
+            probe(&conn, "SELECT favorite FROM recordings"),
+            rusqlite::types::Value::Integer(0)
+        );
     }
 
     /// Each step's transaction nests as a savepoint inside one a caller

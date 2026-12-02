@@ -54,6 +54,7 @@ const recording = {
   fps: 60,
   createdAt: 1,
   hasCover: true,
+  favorite: false,
 };
 
 const game = (over: Partial<RecordedGame> = {}): RecordedGame => ({
@@ -323,7 +324,31 @@ describe("the library", () => {
       [2, [3]],
     ]);
     const favs = groupGames(games, { ...NO_FILTERS, favoritesOnly: true });
-    expect(favs.map((g) => [g.game.gameId, g.clips.map((x) => x.id)])).toEqual([[1, [1]]]);
+    expect(favs.map((g) => [g.game.gameId, g.clips.map((x) => x.id), g.fullGame])).toEqual([
+      [1, [1], false],
+    ]);
+    // An event filter picks clips, so no full game is a result
+    expect(aces.some((g) => g.fullGame)).toBe(false);
+  });
+
+  test("favorites find a favorite full game, alone or beside favorite clips", () => {
+    const starred = { ...recording, favorite: true };
+    const withStars = [
+      { ...a, recording: starred },
+      b,
+      { ...c, recording: { ...starred, gameId: 3 } },
+    ];
+    const favs = groupGames(withStars, { ...NO_FILTERS, favoritesOnly: true });
+    expect(favs.map((g) => [g.game.gameId, g.clips.map((x) => x.id), g.fullGame])).toEqual([
+      [1, [1], true],
+      [3, [], true],
+    ]);
+    // The flat view shows a favorite full game even beside its clips
+    expect(flattenClips(favs).map((f) => [f.game.gameId, f.clip?.id ?? null])).toEqual([
+      [1, null],
+      [1, 1],
+      [3, null],
+    ]);
   });
 
   test("the flat view lists clips game by game, each game's in play order, a clipless game once", () => {

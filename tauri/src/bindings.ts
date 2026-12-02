@@ -209,7 +209,7 @@ videoOffsetMs: number, durationMs: number, sizeBytes: number, width: number, hei
 /**
  * A cover frame has been saved beside the video
  */
-hasCover: boolean, };
+hasCover: boolean, favorite: boolean, };
 
 export type RecordingStatus = { "state": "off" } | { "state": "ready" } | { "state": "waiting", gameId: number, } | { "state": "recording", gameId: number, } | { "state": "saving", gameId: number, } | { "state": "notRecorded", gameId: number | null, reason: string, };
 
@@ -363,6 +363,7 @@ export const CHANNELS = {
   getGameMedia: "recording:game-media",
   getMediaCounts: "recording:media-counts",
   setClipFavorite: "recording:set-favorite",
+  setRecordingFavorite: "recording:set-recording-favorite",
   renameClip: "recording:rename-clip",
   deleteClip: "recording:delete-clip",
   deleteRecording: "recording:delete-recording",
@@ -548,6 +549,8 @@ export const createCommands = (call: Transport) => ({
     call<Array<MediaCount>>("recording:media-counts", {}, []),
   setClipFavorite: (clipId: number, favorite: boolean): Promise<void> =>
     call<void>("recording:set-favorite", { clipId, favorite }, [clipId, favorite]).then(() => undefined),
+  setRecordingFavorite: (recordingId: number, favorite: boolean): Promise<void> =>
+    call<void>("recording:set-recording-favorite", { recordingId, favorite }, [recordingId, favorite]).then(() => undefined),
   renameClip: (clipId: number, title: string): Promise<void> =>
     call<void>("recording:rename-clip", { clipId, title }, [clipId, title]).then(() => undefined),
   deleteClip: (clipId: number): Promise<void> =>

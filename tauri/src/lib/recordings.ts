@@ -353,16 +353,15 @@ export const activeFilters = (f: RecordingFilters): number =>
 export interface GameGroup {
   game: RecordedGame;
   clips: ClipInfo[];
+  /** Its full recording passes the filters too */
+  fullGame: boolean;
 }
 
 /**
  * The library, grouped by game in the order given. A game with a full
- * recording and no clips stays listed, until a filter asks for clips.
+ * recording and no clips stays listed, unless an event filter asks for clips
+ * or the favorites filter finds neither a favorite clip nor a favorite full game.
  */
-/** The filters pick clips, so a game's full recording isn't one of the results. */
-export const asksForClips = (filters: RecordingFilters): boolean =>
-  filters.kind !== undefined || filters.favoritesOnly;
-
 export function groupGames(games: RecordedGame[], filters: RecordingFilters): GameGroup[] {
   const out: GameGroup[] = [];
   for (const game of games) {
@@ -373,25 +372,31 @@ export function groupGames(games: RecordedGame[], filters: RecordingFilters): Ga
         (filters.kind === undefined || c.kind === filters.kind) &&
         (!filters.favoritesOnly || c.favorite),
     );
-    if (asksForClips(filters) && clips.length === 0) continue;
-    out.push({ game, clips });
+    const fullGame =
+      game.recording != null &&
+      filters.kind === undefined &&
+      (!filters.favoritesOnly || game.recording.favorite);
+    if (clips.length === 0 && !fullGame) continue;
+    out.push({ game, clips, fullGame });
   }
   return out;
 }
 
-/** One tile of the flat view: a clip, or the full game of a game that has no clips. */
+/** One tile of the flat view: a clip, or a full game that is a favorite or has no clips. */
 export interface FlatItem {
   game: RecordedGame;
   clip: ClipInfo | null;
 }
 
-/** Every clip of the groups in one list, games in their order, each game's clips in play order. */
+/**
+ * Every clip of the groups in one list, games in their order, each game's
+ * clips in play order after its full game when that is shown.
+ */
 export function flattenClips(groups: GameGroup[]): FlatItem[] {
-  return groups.flatMap(({ game, clips }): FlatItem[] =>
-    clips.length === 0
-      ? [{ game, clip: null }]
-      : [...clips].sort((a, b) => a.startMs - b.startMs).map((clip) => ({ game, clip })),
-  );
+  return groups.flatMap(({ game, clips, fullGame }): FlatItem[] => [
+    ...(fullGame && (clips.length === 0 || game.recording?.favorite) ? [{ game, clip: null }] : []),
+    ...[...clips].sort((a, b) => a.startMs - b.startMs).map((clip) => ({ game, clip })),
+  ]);
 }
 
 /** The champions the library holds games of, in the order they first appear. */

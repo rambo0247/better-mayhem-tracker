@@ -88,6 +88,8 @@ pub struct RecordingSettings {
     pub delete_first: Kind,
     /// Full recordings older than this are deleted; clips stay
     pub keep_full_games_days: u32,
+    /// Favorite clips and full games are left out of both deletions
+    pub keep_favorites: bool,
 }
 
 impl Default for RecordingSettings {
@@ -154,6 +156,7 @@ impl RecordingSettings {
             keep_full_days: self.keep_full_games_days,
             cap_bytes: self.max_storage_bytes(),
             first: self.delete_first,
+            keep_favorites: self.keep_favorites,
         }
     }
 
@@ -199,7 +202,8 @@ mod tests {
             Limits {
                 keep_full_days: 7,
                 cap_bytes: 20_000_000_000,
-                first: Kind::Clip
+                first: Kind::Clip,
+                keep_favorites: true,
             }
         );
     }

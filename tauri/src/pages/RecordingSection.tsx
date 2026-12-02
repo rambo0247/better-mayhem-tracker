@@ -465,7 +465,7 @@ export default function RecordingSection() {
 
       <Row
         title="Storage limit"
-        description="When your recordings take more than this, the oldest are deleted to make room. Favorites are never deleted."
+        description="When your recordings take more than this, the oldest are deleted to make room."
         control={
           <NumberField
             label="Storage limit"
@@ -515,6 +515,18 @@ export default function RecordingSection() {
             max={3650}
             value={settings().keepFullGamesDays}
             onCommit={(keepFullGamesDays) => update({ keepFullGamesDays })}
+          />
+        }
+      />
+
+      <Row
+        title="Never delete favorites"
+        description="Clips and full games you star on the Recordings page are kept, whatever the storage limit and the days above. They still count toward the storage limit."
+        control={
+          <Switch
+            label="Never delete favorites"
+            checked={settings().keepFavorites}
+            onChange={() => update({ keepFavorites: !settings().keepFavorites })}
           />
         }
       />

@@ -12,7 +12,6 @@ import {
   championsIn,
   clipKindLabel,
   flattenClips,
-  asksForClips,
   groupGames,
   kindsIn,
   storageShare,
@@ -43,6 +42,7 @@ const REVEAL_TITLE = api.platform === "darwin" ? "Show in Finder" : "Show in Exp
 /** What the cards and headers can do to the library; the page owns the calls. */
 interface Actions {
   favorite: (clip: ClipInfo) => void;
+  favoriteGame: (game: RecordedGame) => void;
   rename: (clip: ClipInfo, title: string) => void;
   reveal: (kind: "clip" | "recording", id: number) => void;
   removeClip: (clip: ClipInfo) => void;
@@ -304,7 +304,12 @@ function GameLine(props: { game: RecordedGame }) {
 }
 
 // A game's kept recording: first in its game's grid, and in the flat grid
-function FullGameCard(props: { game: RecordedGame; champName: string; showGame?: boolean }) {
+function FullGameCard(props: {
+  game: RecordedGame;
+  actions: Actions;
+  champName: string;
+  showGame?: boolean;
+}) {
   const recording = () => props.game.recording!;
   return (
     <div class="min-w-0">
@@ -332,19 +337,22 @@ function FullGameCard(props: { game: RecordedGame; champName: string; showGame?:
           <GameLine game={props.game} />
         </Show>
       </div>
+      <div class="-ml-1.5 mt-1 flex h-7 items-center gap-0.5">
+        <IconButton
+          title={recording().favorite ? "Remove from favorites" : "Add to favorites"}
+          active={recording().favorite}
+          onClick={() => props.actions.favoriteGame(props.game)}
+        >
+          <StarIcon class="h-3.5 w-3.5" fill={recording().favorite ? "currentColor" : "none"} />
+        </IconButton>
+      </div>
     </div>
   );
 }
 
 // ---- A game ----
 
-function GameSection(props: {
-  group: GameGroup;
-  actions: Actions;
-  champName: string;
-  /** The filters pick clips, so the full game isn't shown */
-  hideFullGame: boolean;
-}) {
+function GameSection(props: { group: GameGroup; actions: Actions; champName: string }) {
   const game = () => props.group.game;
   const [confirming, setConfirming] = createSignal(false);
   const result = () => (game().win == null ? null : game().win ? "VICTORY" : "DEFEAT");
@@ -444,10 +452,10 @@ function GameSection(props: {
         </div>
       </header>
 
-      <Show when={props.group.clips.length > 0 || (game().recording && !props.hideFullGame)}>
+      <Show when={props.group.clips.length > 0 || props.group.fullGame}>
         <div class="grid grid-cols-[repeat(auto-fill,minmax(12.5rem,1fr))] gap-x-4 gap-y-3 p-4">
-          <Show when={!props.hideFullGame && game().recording}>
-            <FullGameCard game={game()} champName={props.champName} />
+          <Show when={props.group.fullGame}>
+            <FullGameCard game={game()} actions={props.actions} champName={props.champName} />
           </Show>
           <For each={props.group.clips} keyed={(clip) => clip.id}>
             {(clip) => (
@@ -522,6 +530,11 @@ export default function Recordings() {
     void change.then(then).catch((err) => console.error("Recording change failed:", err));
   const actions: Actions = {
     favorite: (clip) => run(api.setClipFavorite(clip.id, !clip.favorite), () => void refetch()),
+    favoriteGame: (game) => {
+      const recording = game.recording;
+      if (recording)
+        run(api.setRecordingFavorite(recording.id, !recording.favorite), () => void refetch());
+    },
     rename: (clip, title) => run(api.renameClip(clip.id, title), () => void refetch()),
     reveal: (mediaKind, id) => run(api.revealMedia(mediaKind, id), () => {}),
     removeClip: (clip) => run(api.deleteClip(clip.id)),
@@ -691,6 +704,7 @@ export default function Recordings() {
                         fallback={
                           <FullGameCard
                             game={item().game}
+                            actions={actions}
                             champName={champName(item().game.championId)}
                             showGame
                           />
@@ -718,7 +732,6 @@ export default function Recordings() {
                       group={group()}
                       actions={actions}
                       champName={champName(group().game.championId)}
-                      hideFullGame={asksForClips(filters())}
                     />
                   )}
                 </For>

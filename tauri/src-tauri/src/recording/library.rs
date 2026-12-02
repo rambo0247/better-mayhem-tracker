@@ -24,6 +24,7 @@ pub struct RecordingInfo {
     pub created_at: i64,
     /// A cover frame has been saved beside the video
     pub has_cover: bool,
+    pub favorite: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -106,11 +107,13 @@ fn recording(row: &rusqlite::Row<'_>) -> rusqlite::Result<RecordingInfo> {
         fps: row.get(7)?,
         created_at: row.get(8)?,
         has_cover: jpeg_beside(Path::new(&row.get::<_, String>(9)?)).exists(),
+        favorite: row.get::<_, i64>(10)? != 0,
     })
 }
 
 const RECORDING_COLUMNS: &str =
-    "id, game_id, video_offset_ms, duration_ms, size_bytes, width, height, fps, created_at, path";
+    "id, game_id, video_offset_ms, duration_ms, size_bytes, width, height,
+    fps, created_at, path, favorite";
 
 /// A video's cover or thumbnail: a JPEG beside it.
 pub fn jpeg_beside(video: &Path) -> PathBuf {
@@ -202,10 +205,19 @@ pub fn media_counts(conn: &Connection) -> rusqlite::Result<Vec<MediaCount>> {
     .collect()
 }
 
-pub fn set_favorite(conn: &Connection, clip_id: i64, favorite: bool) -> rusqlite::Result<()> {
+pub fn set_favorite(
+    conn: &Connection,
+    kind: Kind,
+    id: i64,
+    favorite: bool,
+) -> rusqlite::Result<()> {
+    let table = match kind {
+        Kind::FullGame => "recordings",
+        Kind::Clip => "clips",
+    };
     conn.execute(
-        "UPDATE clips SET favorite = ? WHERE id = ?",
-        params![favorite, clip_id],
+        &format!("UPDATE {table} SET favorite = ? WHERE id = ?"),
+        params![favorite, id],
     )?;
     Ok(())
 }
@@ -376,7 +388,7 @@ mod tests {
                kills INTEGER, deaths INTEGER, assists INTEGER);
              INSERT INTO games VALUES (1, 2400, 1000, 900), (2, 2400, 2000, 1200);
              INSERT INTO player_stats VALUES (1, 103, 1, 10, 2, 5), (2, 22, 0, 3, 8, 9);
-             INSERT INTO recordings VALUES (1, 2, '/g/2.mp4', -5000, 60000, 99, 1920, 1080, 60, 50);
+             INSERT INTO recordings VALUES (1, 2, '/g/2.mp4', -5000, 60000, 99, 1920, 1080, 60, 50, 0);
              INSERT INTO clips (id, game_id, recording_id, path, start_ms, end_ms, source, kind, title,
                size_bytes, created_at) VALUES
                (1, 1, NULL, '/c/1.mp4', 0, 9000, 'auto', 'ace', 'Ace', 5, 10),
@@ -427,7 +439,11 @@ mod tests {
                 },
             ]
         );
-        set_favorite(&conn, 2, true).unwrap();
+        set_favorite(&conn, Kind::Clip, 2, true).unwrap();
+        let recording = game_media(&conn, 2).unwrap().recording.unwrap();
+        assert!(!recording.favorite);
+        set_favorite(&conn, Kind::FullGame, recording.id, true).unwrap();
+        assert!(game_media(&conn, 2).unwrap().recording.unwrap().favorite);
         rename(&conn, 2, "  The penta  ").unwrap();
         rename(&conn, 2, "   ").unwrap();
         let clip = &game_media(&conn, 2).unwrap().clips[1];

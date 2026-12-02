@@ -65,6 +65,9 @@ pub async fn set_setting<R: Runtime>(
         Ok(())
     })
     .await?;
+    if recording {
+        trim_recordings(&ctx).await?;
+    }
     if recording
         && let Some(service) = ctx
             .app
@@ -73,6 +76,26 @@ pub async fn set_setting<R: Runtime>(
         service.settings_changed();
         let settings = db::run(&ctx, crate::recording::settings::RecordingSettings::load).await?;
         crate::recording::hotkey::apply(&ctx.app, &settings);
+    }
+    Ok(())
+}
+
+/// Deletes what the recording limits now pick, before the page reads the
+/// storage again, so a lowered limit applies on saving instead of at the
+/// next game.
+async fn trim_recordings<R: Runtime>(ctx: &Ctx<R>) -> CommandResult<()> {
+    use crate::recording::{retention, settings::RecordingSettings};
+    let now = ctx.now_ms()?;
+    let gone = db::run(ctx, move |conn| {
+        let settings = RecordingSettings::load(conn)?;
+        retention::trim(conn, settings.retention_limits(), now)
+    })
+    .await?;
+    if !gone.is_empty() {
+        crate::log::info(format!(
+            "The new recording limits deleted {} recording(s) or clip(s)",
+            gone.len()
+        ));
     }
     Ok(())
 }

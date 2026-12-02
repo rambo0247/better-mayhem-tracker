@@ -580,6 +580,7 @@ contract! {
         get_game_media = "getGameMedia" "recording:game-media" (game_id: Js<i64>) -> crate::recording::library::RecordedGame;
         get_media_counts = "getMediaCounts" "recording:media-counts" () -> Vec<crate::recording::library::MediaCount>;
         set_clip_favorite = "setClipFavorite" "recording:set-favorite" (clip_id: Js<i64>, favorite: Js<bool>) -> ();
+        set_recording_favorite = "setRecordingFavorite" "recording:set-recording-favorite" (recording_id: Js<i64>, favorite: Js<bool>) -> ();
         rename_clip = "renameClip" "recording:rename-clip" (clip_id: Js<i64>, title: Js<String>) -> ();
         delete_clip = "deleteClip" "recording:delete-clip" (clip_id: Js<i64>) -> ();
         delete_recording = "deleteRecording" "recording:delete-recording" (game_id: Js<i64>) -> ();
@@ -601,13 +602,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_holds_85_unique_channels_and_methods() {
+    fn registry_holds_86_unique_channels_and_methods() {
         let registry = registry();
-        assert_eq!(registry.len(), 85);
+        assert_eq!(registry.len(), 86);
         let channels: HashSet<_> = registry.iter().map(|c| c.channel).collect();
         let methods: HashSet<_> = registry.iter().map(|c| c.method).collect();
-        assert_eq!(channels.len(), 85, "a channel appears twice");
-        assert_eq!(methods.len(), 85, "a method appears twice");
+        assert_eq!(channels.len(), 86, "a channel appears twice");
+        assert_eq!(methods.len(), 86, "a method appears twice");
     }
 
     #[test]
