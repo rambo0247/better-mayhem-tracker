@@ -186,13 +186,7 @@ pub fn start(paths: Paths, version: &str) {
         previous(info);
     }));
     append(Level::Info, &version_line(version));
-    if let Some(paths) = LOG
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .map(|writer| writer.paths.clone())
-        && begin_run(&paths)
-    {
+    if log_paths().is_some_and(|paths| begin_run(&paths)) {
         append(
             Level::Warn,
             "The last run ended without quitting: a crash, a forced close, a sign-out or a power loss",
@@ -203,14 +197,18 @@ pub fn start(paths: Paths, version: &str) {
 /// The last line of a run that quits normally.
 pub fn quit() {
     append(Level::Info, "Quitting");
-    if let Some(paths) = LOG
-        .lock()
+    if let Some(paths) = log_paths() {
+        end_run(&paths);
+    }
+}
+
+/// The open log's paths. A function of its own so the lock is let go before
+/// the caller writes a line, which takes it again.
+fn log_paths() -> Option<Paths> {
+    LOG.lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
         .map(|writer| writer.paths.clone())
-    {
-        end_run(&paths);
-    }
 }
 
 /// Marks a run as under way; true when the last one never quit.
@@ -331,14 +329,56 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// The child half of [`a_run_that_never_quit_is_noticed_by_the_next`]:
+    /// one launch, as the app starts its log, quitting when asked.
+    #[test]
+    fn run_child() {
+        let Some(root) = std::env::var_os("BMT_RUN_LOG_ROOT") else {
+            return;
+        };
+        start(Paths::at(PathBuf::from(root)), "9.9.9");
+        info("started");
+        if std::env::var_os("BMT_RUN_LOG_QUIT").is_some() {
+            quit();
+        }
+    }
+
     #[test]
     fn a_run_that_never_quit_is_noticed_by_the_next() {
         let root = scratch("running");
-        let paths = Paths::at(&root);
-        assert!(!begin_run(&paths), "a first run");
-        end_run(&paths);
-        assert!(!begin_run(&paths), "the last run quit");
-        assert!(begin_run(&paths), "the last run never quit");
+        let launch = |quits: bool| {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", "log::tests::run_child", "--test-threads=1"])
+                .env("BMT_RUN_LOG_ROOT", &root)
+                .stdout(std::process::Stdio::null());
+            if quits {
+                command.env("BMT_RUN_LOG_QUIT", "1");
+            }
+            let mut child = command.spawn().expect("run the child");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while child.try_wait().unwrap().is_none() {
+                if std::time::Instant::now() > deadline {
+                    child.kill().ok();
+                    panic!("a launch hung starting its log");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            std::fs::read_to_string(root.join("logs").join(FILE_NAME)).unwrap()
+        };
+        let warning = "WARN The last run ended without quitting";
+        let log = launch(true);
+        assert!(!log.contains(warning), "a first run:\n{log}");
+        assert!(log.ends_with(" INFO Quitting\n"), "{log}");
+        let log = launch(false);
+        assert!(!log.contains(warning), "the last run quit:\n{log}");
+        let log = launch(false);
+        let lines: Vec<&str> = log.lines().rev().take(2).collect();
+        assert!(
+            lines[1].contains(warning),
+            "the last run never quit:\n{log}"
+        );
+        assert!(lines[0].ends_with(" INFO started"), "{log}");
         std::fs::remove_dir_all(&root).ok();
     }
 
