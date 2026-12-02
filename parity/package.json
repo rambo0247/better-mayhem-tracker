@@ -5,7 +5,7 @@
   "description": "Parity tooling for the Tauri port: baselines, diff gate, anonymized fixture",
   "type": "module",
   "scripts": {
-    "test": "bash lib/capped.sh 200 bun test --timeout 60000",
+    "test": "bash lib/capped.sh 200 bun test --timeout 60000 --randomize",
     "capture": "bash lib/capped.sh 200 bun capture.ts",
     "diff": "bun diff.ts",
     "lint": "bun lint --max-warnings 0",

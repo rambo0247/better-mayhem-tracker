@@ -11,7 +11,7 @@
     "fmt": "bun fmt",
     "fmt:check": "bun fmt --check",
     "typecheck": "bun check",
-    "test": "bun test && SOLID_BUILD=production bun test",
+    "test": "bun test --randomize && SOLID_BUILD=production bun test --randomize",
     "gen:augments": "node scripts/generate-augment-descriptions.mjs",
     "deps:report": "bun scripts/deps-report.ts"
   },

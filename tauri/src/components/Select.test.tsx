@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createSignal } from "solid-js";
 import { mount, settle } from "../../test/render";
 import { fake } from "../../test/fakeApi";
@@ -17,7 +17,7 @@ afterEach(() => {
   view = undefined;
 });
 
-beforeAll(() => {
+beforeEach(() => {
   for (const [method, value] of Object.entries(FAKE_API)) fake.returns.set(method, value);
 });
 

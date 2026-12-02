@@ -71,7 +71,7 @@ jobs:
 
       - name: Rust test
         working-directory: tauri/src-tauri
-        run: cargo test
+        run: cargo test -- -Z unstable-options --shuffle
 
       - name: Rust lint of the bindings generator
         working-directory: tauri/src-tauri
@@ -98,7 +98,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then export TZ=EST5EDT; else export TZ=America/New_York; fi
           export BMT_GOLDEN_DIR="$GITHUB_WORKSPACE/parity/goldens/data"
           export BMT_GOLDEN_DATA="$GITHUB_WORKSPACE/parity/snapshots/fixture/data"
-          cargo test --features parity-driver
+          cargo test --features parity-driver -- -Z unstable-options --shuffle
 
   # What only the release profile compiles, and the features it must refuse
   release-checks:

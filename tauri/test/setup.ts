@@ -1,6 +1,6 @@
 import { plugin } from "bun";
 import { dirname } from "node:path";
-import { afterEach } from "bun:test";
+import { afterEach, beforeEach } from "bun:test";
 import { Window } from "happy-dom";
 import { transform } from "@solidjs/compiler";
 
@@ -94,4 +94,8 @@ afterEach(() => {
   if (findings.length > 0) throw new Error(`Solid reported:\n${findings.splice(0).join("\n")}`);
 });
 
-await import("./fakeApi");
+// Every test starts from an empty fake API: no calls, listeners or returns left
+// by the test before, in this file or another (a file that forgot to reset
+// once handed its calls to whichever test ran next)
+const { fake } = await import("./fakeApi");
+beforeEach(() => fake.reset());

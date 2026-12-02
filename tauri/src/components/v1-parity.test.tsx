@@ -1,4 +1,4 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import type { Component } from "solid-js";
 import { Dynamic } from "@solidjs/web";
 import snapshots from "../../test/v1-dom-snapshots.json";
@@ -20,7 +20,7 @@ const modules = import.meta.glob<Record<string, Component<Record<string, unknown
 
 const REACT = snapshots as unknown as Record<string, DomNode[]>;
 
-beforeAll(() => {
+beforeEach(() => {
   for (const [method, value] of Object.entries(FAKE_API)) fake.returns.set(method, value);
 });
 
