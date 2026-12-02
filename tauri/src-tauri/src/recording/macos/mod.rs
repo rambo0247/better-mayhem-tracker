@@ -23,6 +23,7 @@ use super::capture::{
     AacEncoder, ActiveCapture, AudioDevice, Capabilities, CaptureError, PermissionState, Recorder,
     StartRequest, WindowInfo,
 };
+use super::permissions::Grant;
 
 /// ScreenCaptureKit audio, which recording needs, arrived in macOS 13.
 const MIN_MACOS: isize = 13;
@@ -134,6 +135,35 @@ impl Recorder for MacRecorder {
 
     fn request_keyboard_permission(&self) -> PermissionState {
         keys::request_access()
+    }
+
+    /// An entry an older build left in the privacy list still reads as
+    /// allowed in System Settings, but no longer matches this build, and
+    /// macOS neither prompts nor accepts the switch while it is there.
+    fn forget_grant(&self, grant: Grant) {
+        let service = match grant {
+            Grant::Screen => "ScreenCapture",
+            Grant::Microphone => "Microphone",
+            Grant::Keyboard => "ListenEvent",
+        };
+        // A bare debug binary has no bundle id, and so no entry
+        let Some(id) = NSBundle::mainBundle().bundleIdentifier() else {
+            return;
+        };
+        let id = id.to_string();
+        match std::process::Command::new("/usr/bin/tccutil")
+            .args(["reset", service, &id])
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                crate::log::info(format!("Cleared the old {service} entry for {id}"));
+            }
+            Ok(out) => crate::log::warn(format!(
+                "Clearing the old {service} entry failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
+            Err(err) => crate::log::warn(format!("tccutil didn't run: {err}")),
+        }
     }
 
     fn request_microphone_permission(&self) -> PermissionState {

@@ -1,8 +1,9 @@
 //! What Settings says about a macOS privacy grant. The OS only answers
 //! granted or not; whether that "not" is a first ask, a refusal, a grant that
 //! needs a restart, or a grant an update took away comes from what this app
-//! remembers. The app is ad-hoc signed, so macOS ties grants to each build's
-//! code signature and an update can silently drop them.
+//! remembers. macOS ties each grant to the signature of the build that got
+//! it: releases signed ad hoc, before 1.4.2, each lost them on update, and a
+//! change of signing certificate would again.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

@@ -114,8 +114,26 @@ pub async fn request_recording_permission<R: Runtime>(
 ) -> CommandResult<PermissionState> {
     let grant = grant(&kind)?;
     let recorder = recording(&ctx)?;
+    let asked_before = asked(&ctx, grant);
+    let now = {
+        let recorder = recorder.clone();
+        ctx.blocking(move || Ok(recorder.capabilities())).await?
+    };
+    let now = match grant {
+        Grant::Screen => now.screen,
+        Grant::Microphone => now.microphone,
+        Grant::Keyboard => now.keyboard,
+    };
+    let lost = db::run(&ctx, move |conn| {
+        permissions::observe(conn, grant, now, asked_before)
+    })
+    .await?
+        == PermissionState::Lost;
     let raw = ctx
         .blocking(move || {
+            if lost {
+                recorder.forget_grant(grant);
+            }
             Ok(match grant {
                 Grant::Screen => recorder.request_screen_permission(),
                 Grant::Microphone => recorder.request_microphone_permission(),

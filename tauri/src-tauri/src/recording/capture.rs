@@ -9,6 +9,8 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use super::permissions::Grant;
+
 pub const GAME_WINDOW_TITLE: &str = "League of Legends (TM) Client";
 
 /// Output sample rate and channel count every audio source delivers.
@@ -250,6 +252,9 @@ pub trait Recorder: Send + Sync {
     fn request_keyboard_permission(&self) -> PermissionState {
         self.capabilities().keyboard
     }
+    /// Clears the OS's stored answer for `grant`, so the next ask prompts
+    /// afresh. Only macOS keeps one per app.
+    fn forget_grant(&self, _grant: Grant) {}
     fn mic_devices(&self) -> Vec<AudioDevice>;
     /// Output devices desktop audio can be taken from; none where the
     /// platform only offers the system mix.

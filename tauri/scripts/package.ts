@@ -26,10 +26,13 @@ function run(cmd: string[]) {
   if (result.exitCode !== 0) throw new Error(`${cmd.join(" ")} exited ${result.exitCode}`);
 }
 
-// Ad hoc, as Electron's `identity: "-"` does: no certificate is needed, and the
-// signature keeps the bundle valid once it is moved or unzipped
-export function signAdHoc(app: string) {
-  run(["codesign", "--force", "--deep", "--sign", "-", app]);
+// Releases sign with the certificate in BMT_MAC_SIGNING_IDENTITY. macOS keeps a
+// Screen Recording, Microphone or Input Monitoring grant only while each new build
+// meets the signature requirement of the one that got it. That requirement names
+// the certificate, so grants survive updates. An ad hoc signature, which local and
+// CI builds still use, names its own build's hash, and every update lost them.
+export function sign(app: string, identity = process.env.BMT_MAC_SIGNING_IDENTITY || "-") {
+  run(["codesign", "--force", "--deep", "--sign", identity, app]);
   run(["codesign", "--verify", "--deep", "--strict", app]);
 }
 
@@ -71,7 +74,7 @@ export function packageMac(tauriDir: string, arch: Arch, out: string): string[] 
     `${APP_NAME}.app`,
   );
   if (!existsSync(app)) throw new Error(`No bundle at ${app}`);
-  signAdHoc(app);
+  sign(app);
   const [zip, dmg] = assetNames("mac", arch).map((name) => join(out, name));
   zipApp(app, zip!);
   makeDmg(app, dmg!);

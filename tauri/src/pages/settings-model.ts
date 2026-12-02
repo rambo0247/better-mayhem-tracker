@@ -231,7 +231,7 @@ export function permissionView(
         label: "Permission lost",
         tone: "bad",
         note: `An update replaced the app, and macOS dropped its ${what} permission. ${WITHOUT[what]}`,
-        // Asking again works once macOS has forgotten the old grant
+        // Asking clears the old build's entry first, so macOS prompts again
         ask: true,
         settings: true,
         restart: true,

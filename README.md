@@ -82,7 +82,7 @@ bun scripts/package.ts --platform mac --arch arm64 --out ../release-assets
 
 `package.ts` writes the release assets under the names the updater looks for. Pushing a tag `v<version>` runs `.github/workflows/release.yml`, which builds Windows and macOS (Apple silicon and Intel), uploads them to a draft release, and publishes it once every file is there. The tag must equal the version in `package.json`.
 
-Mac builds are ad-hoc signed and not notarized, since that needs a paid Apple Developer ID. To sign and notarize, replace `signingIdentity` in `tauri/src-tauri/tauri.conf.json` and the ad hoc step in `tauri/scripts/package.ts`.
+Mac releases are signed with the project's own certificate and not notarized, since notarizing needs a paid Apple Developer ID. macOS keeps a user's Screen Recording, Microphone and Input Monitoring permissions across updates only while each release is signed with the same certificate, so `.github/smoke/mac-designated-requirement.txt` pins it and the release fails on any other. The certificate comes from the `MAC_SIGNING_P12` and `MAC_SIGNING_P12_PASSWORD` secrets (`.github/ci/import-mac-signing.sh`). Local and CI builds stay ad hoc.
 
 ## Disclaimer
 
