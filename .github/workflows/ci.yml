@@ -418,7 +418,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
-    timeout-minutes: 28
+    timeout-minutes: 38
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -528,4 +528,4 @@ jobs:
 
       - name: Within budget
         working-directory: .
-        run: sh .github/ci/budget.sh 480 1400 "${{ steps.setup.outputs.rust-hit }}"
+        run: sh .github/ci/budget.sh 480 2000 "${{ steps.setup.outputs.rust-hit }}"

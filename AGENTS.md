@@ -45,16 +45,16 @@ the cold one. `timeout-minutes` stops a job that hangs.
 | test    | 660 s   | 900 s   | 20 min  |
 | driver  | 480 s   | 900 s   | 20 min  |
 | lint    | 420 s   | 1650 s  | 32 min  |
-| guards  | 480 s   | 1400 s  | 28 min  |
+| guards  | 480 s   | 2000 s  | 38 min  |
 
 Each budget is one and a half times the slowest run measured on the branch's CI, the
 same for macOS and Windows: warm from the runs that restored their exact key, cold
-from the first run, which built every dependency. Each timeout is the cold budget
-plus a few minutes. The slowest runs measured were on the slowest macOS runners
-seen, which took up to twice as long as others for the same work. Time spent
-waiting for a runner is not counted: the free plan runs 5 macOS jobs at once, and
-GitHub has queued them for 5 to 10 minutes and sometimes cancelled one it never
-started.
+from runs that built every dependency (guards on macOS from main's first run on this
+shape, 1333 s). Each timeout is the cold budget plus a few minutes. The slowest runs
+measured were on the slowest macOS runners seen, which took up to twice as long as
+others for the same work. Time spent waiting for a runner is not counted: the free
+plan runs 5 macOS jobs at once, and GitHub has queued them for 5 to 10 minutes and
+sometimes cancelled one it never started.
 
 A job over budget has slowed down. Find out why before raising its budget, and
 change the number here and in `ci.yml` together. Never meet a budget by skipping,
