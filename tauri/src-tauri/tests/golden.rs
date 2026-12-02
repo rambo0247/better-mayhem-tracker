@@ -1053,6 +1053,11 @@ fn check_fixture(manifest: &Manifest, dir: &Path, data: Option<&Path>) -> Result
     ))
 }
 
+/// Copies are dated now. A copy keeps the checkout's modified time, and the
+/// asset cache, on the wall clock and not the frozen one, re-dates a copy it
+/// has not read for a day, which reads as a write. So a checkout a day old
+/// failed replay that a fresh one passed. Electron recorded on fresh copies.
+#[allow(clippy::disallowed_methods)]
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).expect("create the data copy");
     for entry in std::fs::read_dir(from).expect("read the fixture").flatten() {
@@ -1060,7 +1065,12 @@ fn copy_dir(from: &Path, to: &Path) {
         if entry.file_type().expect("a file type").is_dir() {
             copy_dir(&entry.path(), &target);
         } else {
-            std::fs::copy(entry.path(), target).expect("copy a fixture file");
+            std::fs::copy(entry.path(), &target).expect("copy a fixture file");
+            std::fs::File::options()
+                .write(true)
+                .open(&target)
+                .and_then(|file| file.set_modified(SystemTime::now()))
+                .expect("date a fixture copy now");
         }
     }
 }
