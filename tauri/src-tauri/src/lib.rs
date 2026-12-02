@@ -19,6 +19,7 @@ pub mod commands;
 #[cfg(any(not(bmt_release_profile), debug_assertions))]
 pub mod data_guard;
 pub mod db;
+pub mod diagnostics;
 pub mod dialogs;
 mod dragon;
 pub mod events;
@@ -260,6 +261,8 @@ pub fn boot_script(locale: Option<&str>) -> String {
 /// guard has already run in `app_builder`'s `Paths::resolve`.
 fn first_instance_started(hidden: bool) {
     log::start(Paths::resolve(), app_version());
+    // Off the startup path: enumerating GPUs and displays takes a moment
+    std::thread::spawn(|| log::info(diagnostics::system_line()));
     log(format!(
         "first instance started{}",
         if hidden { " with --hidden" } else { "" }
@@ -561,10 +564,11 @@ pub fn run() {
         .expect("failed to build the Better Mayhem Tracker shell")
         .run(|app, event| {
             // closeDatabase: checkpoint the WAL so a quit leaves no -wal file
-            if let RunEvent::Exit = event
-                && let Some(database) = app.try_state::<db::Database>()
-            {
-                database.close();
+            if let RunEvent::Exit = event {
+                if let Some(database) = app.try_state::<db::Database>() {
+                    database.close();
+                }
+                log::quit();
             }
             shell::on_run_event(app, event);
         });

@@ -443,6 +443,9 @@ impl Worker {
                     "Recording game {game_id} from {found}, encoded at {}x{}",
                     session.size.0, session.size.1
                 ));
+                if let Some(settings) = crate::diagnostics::league_display_settings() {
+                    log::info(format!("League's display settings: {settings}"));
+                }
                 self.session = Some(session);
                 self.set_status(RecordingStatus::Recording { game_id });
             }

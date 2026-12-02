@@ -17,6 +17,9 @@ use crate::paths::Paths;
 pub const MAX_BYTES: u64 = 2 * 1024 * 1024;
 pub const FILE_NAME: &str = "main.log";
 pub const OLD_FILE_NAME: &str = "main.old.log";
+/// Beside the log while the app runs: a launch that finds it knows the last
+/// run never quit.
+const RUNNING_FILE: &str = "running";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -183,6 +186,47 @@ pub fn start(paths: Paths, version: &str) {
         previous(info);
     }));
     append(Level::Info, &version_line(version));
+    if let Some(paths) = LOG
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .map(|writer| writer.paths.clone())
+        && begin_run(&paths)
+    {
+        append(
+            Level::Warn,
+            "The last run ended without quitting: a crash, a forced close, a sign-out or a power loss",
+        );
+    }
+}
+
+/// The last line of a run that quits normally.
+pub fn quit() {
+    append(Level::Info, "Quitting");
+    if let Some(paths) = LOG
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .map(|writer| writer.paths.clone())
+    {
+        end_run(&paths);
+    }
+}
+
+/// Marks a run as under way; true when the last one never quit.
+fn begin_run(paths: &Paths) -> bool {
+    let Ok(marker) = paths.log_file(RUNNING_FILE) else {
+        return false;
+    };
+    let unfinished = marker.exists();
+    let _ = std::fs::write(&marker, std::process::id().to_string());
+    unfinished
+}
+
+fn end_run(paths: &Paths) {
+    if let Ok(marker) = paths.log_file(RUNNING_FILE) {
+        let _ = std::fs::remove_file(marker);
+    }
 }
 
 /// Node's `os.type()`.
@@ -284,6 +328,17 @@ mod tests {
             std::fs::read_to_string(root.join("logs").join(FILE_NAME)).unwrap(),
             "earlier\nlater\n"
         );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_run_that_never_quit_is_noticed_by_the_next() {
+        let root = scratch("running");
+        let paths = Paths::at(&root);
+        assert!(!begin_run(&paths), "a first run");
+        end_run(&paths);
+        assert!(!begin_run(&paths), "the last run quit");
+        assert!(begin_run(&paths), "the last run never quit");
         std::fs::remove_dir_all(&root).ok();
     }
 

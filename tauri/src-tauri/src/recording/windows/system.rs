@@ -7,7 +7,9 @@ use ::windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, POINT, RECT};
 use ::windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
-use ::windows::Win32::Graphics::Gdi::ClientToScreen;
+use ::windows::Win32::Graphics::Gdi::{
+    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
+};
 use ::windows::Win32::Media::Audio::{
     DEVICE_STATE_ACTIVE, EDataFlow, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eConsole,
     eRender,
@@ -120,6 +122,45 @@ fn client_size(hwnd: HWND) -> Option<(u32, u32)> {
     let width = u32::try_from(rect.right - rect.left).ok()?;
     let height = u32::try_from(rect.bottom - rect.top).ok()?;
     (width > 0 && height > 0).then_some((width, height))
+}
+
+/// Where the window sits, for the log: whether it covers its display, as a
+/// fullscreen or borderless game does, and that display's mode.
+pub fn window_place(hwnd: HWND) -> Option<String> {
+    in_physical_pixels(|| {
+        let mut frame = RECT::default();
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        // SAFETY: the out-pointers are live locals that say their sizes
+        unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS,
+                (&raw mut frame).cast(),
+                size_of::<RECT>() as u32,
+            )
+            .ok()?;
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if !GetMonitorInfoW(monitor, (&raw mut info).cast()).as_bool() {
+                return None;
+            }
+        }
+        let screen = info.monitorInfo.rcMonitor;
+        let (w, h, hz) = crate::diagnostics::display_mode(&info.szDevice)?;
+        let covers = frame.left <= screen.left
+            && frame.top <= screen.top
+            && frame.right >= screen.right
+            && frame.bottom >= screen.bottom;
+        Some(if covers {
+            format!("the game covers its {w}x{h} {hz} Hz display")
+        } else {
+            format!(
+                "the game is a {}x{} window on a {w}x{h} {hz} Hz display",
+                frame.right - frame.left,
+                frame.bottom - frame.top
+            )
+        })
+    })
 }
 
 /// The client area within what Windows.Graphics.Capture delivers for the

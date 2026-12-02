@@ -80,7 +80,7 @@ use super::aac::{sample_bytes, take_activates};
 use super::clock::{Clock, Pacer, ticks_to_100ns};
 use super::com::{Sendable, ensure_mta, fail, mf_startup};
 use super::h264;
-use super::system::{client_area_in_frame, take_pwstr};
+use super::system::{client_area_in_frame, take_pwstr, window_place};
 use crate::recording::capture::{
     CaptureError, CaptureEvent, MuxSink, Packet, Quality, VideoFormat, WindowInfo,
 };
@@ -265,6 +265,37 @@ struct Capture {
     failures: u32,
     failed: bool,
     tally: Tally,
+}
+
+/// The app's own load at one moment, to log what a stretch of recording cost.
+struct Usage {
+    at: Instant,
+    encoded: u64,
+    process: Option<(Duration, u64)>,
+}
+
+impl Usage {
+    fn now(encoded: u64) -> Self {
+        Self {
+            at: Instant::now(),
+            encoded,
+            process: crate::diagnostics::process_usage(),
+        }
+    }
+
+    fn since(&self, earlier: &Usage) -> String {
+        let seconds = (self.at - earlier.at).as_secs_f64().max(0.001);
+        let fps = (self.encoded - earlier.encoded) as f64 / seconds;
+        let mut line = format!("{fps:.1} fps encoded in the last {seconds:.0} s");
+        if let (Some((cpu, memory)), Some((cpu_before, _))) = (self.process, earlier.process) {
+            let share = (cpu.saturating_sub(cpu_before)).as_secs_f64() / seconds * 100.0;
+            line.push_str(&format!(
+                ", the app used {share:.0}% of a CPU core and {} MB",
+                memory >> 20
+            ));
+        }
+        line
+    }
 }
 
 /// Where each frame the window delivered went, for the log.
@@ -546,11 +577,17 @@ impl Capture {
             let video_context: ID3D11VideoContext1 =
                 context.cast().map_err(fail("open the video processor"))?;
             let dxgi: IDXGIDevice = device.cast().map_err(fail("read the GPU"))?;
-            let adapter = dxgi
+            let adapter_desc = dxgi
                 .GetAdapter()
                 .and_then(|a| a.GetDesc())
-                .map_err(fail("read the GPU"))?
-                .AdapterLuid;
+                .map_err(fail("read the GPU"))?;
+            let adapter = adapter_desc.AdapterLuid;
+            let gpu_len = adapter_desc
+                .Description
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(adapter_desc.Description.len());
+            let gpu = String::from_utf16_lossy(&adapter_desc.Description[..gpu_len]);
             let mut token = 0;
             let mut manager = None;
             MFCreateDXGIDeviceManager(&mut token, &mut manager)
@@ -598,13 +635,14 @@ impl Capture {
             // What this Windows lets capture skip; older builds draw a border
             // over the game and hand over a frame at every refresh
             crate::log::info(format!(
-                "recording: window capture with {}, {}",
+                "recording: window capture on {gpu} with {}, {}; {}",
                 if border_off { "no border" } else { "a border" },
                 if capped {
                     "frames capped by Windows"
                 } else {
                     "frames at every refresh"
                 },
+                window_place(hwnd).unwrap_or_else(|| "the game's display is unknown".into()),
             ));
 
             let frames = posts.clone();
@@ -683,6 +721,7 @@ impl Capture {
         let mut closed = false;
         let mut checked = Instant::now();
         let mut reported = Instant::now();
+        let mut last = Usage::now(self.tally.encoded);
         let mut draining: Option<Instant> = None;
         loop {
             match inbox.recv_timeout(self.idle_wait()) {
@@ -728,7 +767,13 @@ impl Capture {
             // A recording cut short never logs its stop: count it as it goes
             if reported.elapsed() >= TALLY_EVERY {
                 reported = Instant::now();
-                crate::log::info(format!("recording: so far {}", self.tally_line()));
+                let now = Usage::now(self.tally.encoded);
+                crate::log::info(format!(
+                    "recording: so far {}; {}",
+                    self.tally_line(),
+                    now.since(&last)
+                ));
+                last = now;
             }
             if !closed && checked.elapsed() >= Duration::from_secs(1) {
                 checked = Instant::now();
