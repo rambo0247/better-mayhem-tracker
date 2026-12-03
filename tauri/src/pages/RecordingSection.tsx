@@ -430,9 +430,7 @@ export default function RecordingSection() {
       >
         <Show when={settings().bookmarkHotkey && keyTypes(settings().hotkey)}>
           <p class="mt-2 text-[13px] text-amber-300">
-            {IS_MAC
-              ? `Typing ${keyLabel(settings().hotkey, IS_MAC)} in chat makes a bookmark too.`
-              : `${keyLabel(settings().hotkey, IS_MAC)} won't type in League or other apps while the bookmark key is on.`}
+            {`Typing ${keyLabel(settings().hotkey, IS_MAC)} in chat makes a bookmark too.`}
           </p>
         </Show>
         <Show when={IS_MAC && settings().bookmarkHotkey && !unsupported()}>

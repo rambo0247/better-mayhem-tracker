@@ -9,6 +9,7 @@ mod audio;
 mod clock;
 mod com;
 mod h264;
+pub mod keys;
 mod system;
 mod video;
 

@@ -3,10 +3,12 @@
 //! shows it, and says so over the game ([`super::overlay`]). Registered only
 //! while Settings has it on.
 //!
-//! On macOS a fullscreen game keeps registered hotkeys from firing, so with
-//! Input Monitoring allowed the key is heard from the keyboard instead
-//! ([`super::macos::keys`]); without it, the registered hotkey still works
-//! while the game is windowed or not in front.
+//! A game in front keeps registered hotkeys from firing: a fullscreen game on
+//! macOS, and League on Windows in any window mode. So the key is heard from
+//! the keyboard instead, with Input Monitoring allowed on macOS
+//! ([`super::macos::keys`]) and a keyboard hook on Windows
+//! ([`super::windows::keys`]). A registered hotkey is the fallback, which
+//! works only while the game is not in front.
 
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager, Runtime};
@@ -33,11 +35,15 @@ pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
 #[cfg(target_os = "macos")]
 static KEY_TAP: std::sync::Mutex<Option<super::macos::keys::KeyTap>> = std::sync::Mutex::new(None);
 
+#[cfg(windows)]
+static KEY_TAP: std::sync::Mutex<Option<super::windows::keys::KeyHook>> =
+    std::sync::Mutex::new(None);
+
 /// Whether the key is heard straight from the keyboard.
 pub fn listening() -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     return KEY_TAP.lock().expect("key tap lock").is_some();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     false
 }
 
@@ -47,7 +53,7 @@ pub fn apply<R: Runtime>(app: &AppHandle<R>, settings: &RecordingSettings) {
     if let Err(err) = shortcuts.unregister_all() {
         log::info(format!("Clearing the bookmark hotkey failed: {err}"));
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     KEY_TAP.lock().expect("key tap lock").take();
     if !settings.bookmark_hotkey {
         return;
@@ -71,7 +77,25 @@ pub fn apply<R: Runtime>(app: &AppHandle<R>, settings: &RecordingSettings) {
             return;
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    if let Some(scan) = key.windows_scan() {
+        let handle = app.clone();
+        let hook = super::windows::keys::KeyHook::start(
+            scan,
+            key.modifiers,
+            Box::new(move || bookmark(&handle)),
+        );
+        if let Some(hook) = hook {
+            *KEY_TAP.lock().expect("key tap lock") = Some(hook);
+            log::info(format!(
+                "The bookmark key {} is heard from the keyboard",
+                settings.hotkey
+            ));
+            return;
+        }
+        log::info("Windows refused the keyboard hook; the bookmark key is a hotkey instead");
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = key;
     match settings.hotkey.parse::<Shortcut>() {
         Ok(shortcut) => {
