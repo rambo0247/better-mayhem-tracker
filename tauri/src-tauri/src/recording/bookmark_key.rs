@@ -53,7 +53,6 @@ impl BookmarkKey {
     }
 
     /// The macOS virtual key code, where Mac keyboards have the key.
-    #[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code))]
     pub fn mac_keycode(&self) -> Option<u16> {
         KEYS.get(&self.code).copied().flatten()
     }
