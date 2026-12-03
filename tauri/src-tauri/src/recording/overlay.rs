@@ -124,18 +124,29 @@ fn reveal<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
         })?;
     }
     // tao shows a window without activating it only on its first show, so
-    // ask for that directly, and above the topmost game
+    // ask for that directly, and above the topmost game.
+    //
+    // Click-through makes the window layered, and Windows draws a layered
+    // window only once it is given an opacity, which tao never does: without
+    // this the notice is shown but never drawn.
     #[cfg(windows)]
     {
         let shown = window.clone();
         window.run_on_main_thread(move || {
             use windows_sys::Win32::UI::WindowsAndMessaging::{
-                HWND_TOPMOST, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                SetWindowPos, ShowWindow,
+                GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, LWA_ALPHA, SW_SHOWNOACTIVATE,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetLayeredWindowAttributes,
+                SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_LAYERED, WS_EX_TRANSPARENT,
             };
             if let Ok(hwnd) = shown.hwnd() {
                 // SAFETY: the window's own handle, on the thread that owns it
                 unsafe {
+                    let style = GetWindowLongPtrW(hwnd.0, GWL_EXSTYLE);
+                    let layered = (WS_EX_LAYERED | WS_EX_TRANSPARENT) as isize;
+                    if style & layered != layered {
+                        SetWindowLongPtrW(hwnd.0, GWL_EXSTYLE, style | layered);
+                    }
+                    SetLayeredWindowAttributes(hwnd.0, 0, 255, LWA_ALPHA);
                     ShowWindow(hwnd.0, SW_SHOWNOACTIVATE);
                     SetWindowPos(
                         hwnd.0,

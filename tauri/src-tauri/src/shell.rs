@@ -770,7 +770,7 @@ pub fn devtools_keys_script() -> String {
   const toggle = () => window.__TAURI_INTERNALS__.invoke("plugin:webview|internal_toggle_devtools");
   window.addEventListener("keydown", (event) => {{
     // Settings' bookmark key picker takes F12 while it listens
-    const picking = document.activeElement?.hasAttribute("data-key-capture");
+    const picking = document.querySelector("[data-key-capture]") !== null;
     if (!picking && (event.key === "F12" || (mac && event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "i"))) toggle();
     else if (mac && event.metaKey && event.altKey && event.code === "KeyI") event.stopImmediatePropagation();
   }}, true);

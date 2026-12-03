@@ -28,14 +28,16 @@ function setup(initial = "F9") {
   return { button, picked };
 }
 
+// Keys go to the page's body, as on macOS, where WebKit doesn't focus a
+// clicked button
 const send = async (
-  el: Element,
+  _el: Element,
   type: "keydown" | "keyup",
   code: string,
   mods: KeyboardEventInit = {},
 ) => {
   const event = new KeyboardEvent(type, { code, bubbles: true, cancelable: true, ...mods });
-  el.dispatchEvent(event);
+  document.body.dispatchEvent(event);
   await settle();
   return event;
 };
@@ -72,7 +74,7 @@ test("modifiers show as they're held, and go with the key", async () => {
   expect(button.textContent).toBe("Ctrl + M");
 });
 
-test("Escape, clicking again or leaving keeps the key", async () => {
+test("Escape, clicking again or clicking elsewhere keeps the key", async () => {
   const { button, picked } = setup();
   await click(button);
   await send(button, "keydown", "Escape");
@@ -81,9 +83,34 @@ test("Escape, clicking again or leaving keeps the key", async () => {
   await click(button);
   expect(button.textContent).toBe("F9");
   await click(button);
-  button.dispatchEvent(new FocusEvent("blur"));
+  document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   await settle();
   expect(button.textContent).toBe("F9");
+  // No longer listening: a key goes where it would have
+  const later = await send(button, "keydown", "KeyB");
+  expect(later.defaultPrevented).toBe(false);
+  expect(picked).toEqual([]);
+});
+
+test("keys typed elsewhere before or after are left alone", async () => {
+  const { button, picked } = setup();
+  const before = await send(button, "keydown", "KeyB");
+  expect(before.defaultPrevented).toBe(false);
+  await click(button);
+  await send(button, "keydown", "KeyN");
+  await send(button, "keyup", "KeyN");
+  const after = await send(button, "keydown", "KeyM");
+  expect(after.defaultPrevented).toBe(false);
+  expect(picked).toEqual(["KeyN"]);
+});
+
+test("unmounting while listening stops hearing keys", async () => {
+  const { button, picked } = setup();
+  await click(button);
+  view!.dispose();
+  view = undefined;
+  const after = await send(button, "keydown", "KeyB");
+  expect(after.defaultPrevented).toBe(false);
   expect(picked).toEqual([]);
 });
 
