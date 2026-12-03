@@ -1,6 +1,7 @@
 //! The bookmark hotkey. Pressed during a game, it marks that moment in the
 //! game's event log, where the end-of-game planner clips it and the viewer
-//! shows it. Registered only while Settings has it on.
+//! shows it, and says so over the game ([`super::overlay`]). Registered only
+//! while Settings has it on.
 //!
 //! On macOS a fullscreen game keeps registered hotkeys from firing, so with
 //! Input Monitoring allowed the key is heard from the keyboard instead
@@ -11,7 +12,9 @@ use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
+use super::bookmark_key::BookmarkKey;
 use super::editing;
+use super::overlay::{self, Notice};
 use super::service::RecordingService;
 use super::settings::RecordingSettings;
 use crate::db::Database;
@@ -49,10 +52,16 @@ pub fn apply<R: Runtime>(app: &AppHandle<R>, settings: &RecordingSettings) {
     if !settings.bookmark_hotkey {
         return;
     }
+    let Some(key) = BookmarkKey::parse(&settings.hotkey) else {
+        log::info(format!("{} is not a bookmark key", settings.hotkey));
+        return;
+    };
     #[cfg(target_os = "macos")]
-    if let Some(code) = super::macos::keys::keycode(&settings.hotkey) {
+    if let Some(code) = key.mac_keycode() {
+        use super::macos::keys::{KeyTap, chord_flags};
         let handle = app.clone();
-        let tap = super::macos::keys::KeyTap::start(code, Box::new(move || bookmark(&handle)));
+        let flags = chord_flags(key.modifiers);
+        let tap = KeyTap::start(code, flags, Box::new(move || bookmark(&handle)));
         if let Some(tap) = tap {
             *KEY_TAP.lock().expect("key tap lock") = Some(tap);
             log::info(format!(
@@ -62,6 +71,8 @@ pub fn apply<R: Runtime>(app: &AppHandle<R>, settings: &RecordingSettings) {
             return;
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = key;
     match settings.hotkey.parse::<Shortcut>() {
         Ok(shortcut) => {
             if let Err(err) = shortcuts.register(shortcut) {
@@ -107,10 +118,21 @@ fn bookmark<R: Runtime>(app: &AppHandle<R>) {
     let Some(db) = app.try_state::<Database>() else {
         return;
     };
-    match editing::add_bookmark(&db, game_id, game_ms) {
-        Ok(_) => log::info(format!("Bookmarked game {game_id} at {} s", game_ms / 1000)),
-        Err(err) => log::info(format!("Saving the bookmark failed: {err}")),
-    }
+    let notice = match editing::add_bookmark(&db, game_id, game_ms) {
+        Ok(_) => {
+            log::info(format!("Bookmarked game {game_id} at {} s", game_ms / 1000));
+            // Whether the game's end clips it, as the planner will decide
+            let clip = db
+                .with(RecordingSettings::load)
+                .is_ok_and(|s| s.enabled && s.keep.clips() && s.clip_events.bookmarks);
+            Notice::Saved { game_ms, clip }
+        }
+        Err(err) => {
+            log::info(format!("Saving the bookmark failed: {err}"));
+            Notice::Failed
+        }
+    };
+    overlay::show(app, notice);
 }
 
 #[cfg(test)]

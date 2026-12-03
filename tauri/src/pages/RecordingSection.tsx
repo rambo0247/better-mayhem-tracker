@@ -1,9 +1,11 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
 import PermissionLine, { type PermissionKind } from "../components/PermissionLine";
 import type { Capabilities, AudioDevice, RecordingStorage } from "../bindings";
+import KeyCapture from "../components/KeyCapture";
 import Select from "../components/Select";
 import { FolderOpenIcon } from "../components/SettingsIcons";
 import { api } from "../lib/api-shim";
+import { keyLabel, keyTypes } from "../lib/bookmarkKey";
 import {
   RECORDING_DEFAULTS,
   RECORDING_SETTING,
@@ -48,12 +50,6 @@ const CLIP_EVENTS: { key: keyof ClipEvents; label: string; color: string }[] = [
   { key: "deaths", label: "My deaths", color: "text-lol-text-bright" },
   { key: "bookmarks", label: "Bookmarks", color: "text-lol-text-bright" },
 ];
-
-// Function keys: no game action is bound to most of them by default
-const HOTKEY_OPTIONS = Array.from({ length: 12 }, (_, i) => ({
-  value: `F${i + 1}`,
-  label: `F${i + 1}`,
-}));
 
 const NO_CAPS: Capabilities = {
   screen: "unsupported",
@@ -414,14 +410,14 @@ export default function RecordingSection() {
 
       <Row
         title="Bookmark hotkey"
-        description="Press it in a game to mark a moment. Marks show on the game's timeline, and get their own clip when Bookmarks is picked above."
+        description="Press it in a game to mark a moment. Marks show on the game's timeline, and get their own clip when Bookmarks is picked above. Click the key to change it."
         control={
           <>
-            <Select
-              class={settings().bookmarkHotkey ? "w-[88px]" : "w-[88px] opacity-40"}
+            <KeyCapture
+              class={settings().bookmarkHotkey ? "min-w-[88px]" : "min-w-[88px] opacity-40"}
               aria-label="Bookmark key"
               value={settings().hotkey}
-              options={HOTKEY_OPTIONS}
+              mac={IS_MAC}
               onChange={(hotkey) => update({ hotkey })}
             />
             <Switch
@@ -432,6 +428,13 @@ export default function RecordingSection() {
           </>
         }
       >
+        <Show when={settings().bookmarkHotkey && keyTypes(settings().hotkey)}>
+          <p class="mt-2 text-[13px] text-amber-300">
+            {IS_MAC
+              ? `Typing ${keyLabel(settings().hotkey, IS_MAC)} in chat makes a bookmark too.`
+              : `${keyLabel(settings().hotkey, IS_MAC)} won't type in League or other apps while the bookmark key is on.`}
+          </p>
+        </Show>
         <Show when={IS_MAC && settings().bookmarkHotkey && !unsupported()}>
           <PermissionLine
             state={caps().keyboard}

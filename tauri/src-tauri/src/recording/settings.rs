@@ -145,6 +145,9 @@ impl RecordingSettings {
             source.volume = source.volume.min(200);
         }
         self.max_storage_gb = self.max_storage_gb.max(1);
+        if super::bookmark_key::BookmarkKey::parse(&self.hotkey).is_none() {
+            self.hotkey = Self::default().hotkey;
+        }
     }
 
     pub fn max_storage_bytes(&self) -> u64 {
@@ -225,6 +228,14 @@ mod tests {
             (20, 7)
         );
         assert_eq!(settings.delete_first, Kind::FullGame);
+    }
+
+    #[test]
+    fn a_stored_bookmark_key_is_kept_only_if_settings_could_have_stored_it() {
+        let chord = RecordingSettings::parse(Some(r#"{"hotkey": "Ctrl+Shift+KeyB"}"#));
+        assert_eq!(chord.hotkey, "Ctrl+Shift+KeyB");
+        let unknown = RecordingSettings::parse(Some(r#"{"hotkey": "Hyper+Q"}"#));
+        assert_eq!(unknown.hotkey, "F9");
     }
 
     #[test]

@@ -8,6 +8,7 @@ use std::ffi::c_void;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
+use crate::recording::bookmark_key::Modifiers;
 use crate::recording::capture::PermissionState;
 
 type CFRef = *mut c_void;
@@ -22,9 +23,14 @@ const TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
 const TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
 const FIELD_AUTOREPEAT: u32 = 8;
 const FIELD_KEYCODE: u32 = 9;
-/// Shift, Control, Option and Command. A bookmark is the bare key; the
-/// function-key flag every F key carries is left out.
-const CHORD_FLAGS: u64 = 0x0002_0000 | 0x0004_0000 | 0x0008_0000 | 0x0010_0000;
+const SHIFT: u64 = 0x0002_0000;
+const CONTROL: u64 = 0x0004_0000;
+const OPTION: u64 = 0x0008_0000;
+const COMMAND: u64 = 0x0010_0000;
+/// Shift, Control, Option and Command, which must be held exactly as the
+/// bookmark names them. The function-key flag every F key carries, and the
+/// keypad and Caps Lock flags, are left out.
+const CHORD_FLAGS: u64 = SHIFT | CONTROL | OPTION | COMMAND;
 /// `kIOHIDRequestTypeListenEvent`
 const LISTEN_EVENT: u32 = 1;
 
@@ -78,28 +84,25 @@ pub fn request_access() -> PermissionState {
     access()
 }
 
-/// The virtual key code of F1 to F12 by name.
-pub fn keycode(key: &str) -> Option<u16> {
-    Some(match key {
-        "F1" => 0x7A,
-        "F2" => 0x78,
-        "F3" => 0x63,
-        "F4" => 0x76,
-        "F5" => 0x60,
-        "F6" => 0x61,
-        "F7" => 0x62,
-        "F8" => 0x64,
-        "F9" => 0x65,
-        "F10" => 0x6D,
-        "F11" => 0x67,
-        "F12" => 0x6F,
-        _ => return None,
-    })
+/// The modifier flags a chord of `modifiers` carries.
+pub fn chord_flags(modifiers: Modifiers) -> u64 {
+    let mut flags = 0;
+    if modifiers.shift {
+        flags |= SHIFT;
+    }
+    if modifiers.ctrl {
+        flags |= CONTROL;
+    }
+    if modifiers.alt {
+        flags |= OPTION;
+    }
+    flags
 }
 
-/// Whether a key-down is the bookmark: the key alone, pressed, not held.
-fn is_press(keycode: i64, autorepeat: i64, flags: u64, wanted: u16) -> bool {
-    keycode == i64::from(wanted) && autorepeat == 0 && flags & CHORD_FLAGS == 0
+/// Whether a key-down is the bookmark: the key with exactly its modifiers,
+/// pressed, not held.
+fn is_press(keycode: i64, autorepeat: i64, flags: u64, wanted: u16, wanted_flags: u64) -> bool {
+    keycode == i64::from(wanted) && autorepeat == 0 && flags & CHORD_FLAGS == wanted_flags
 }
 
 /// The key's state across events. A HID-level tap sees the repeats of a held
@@ -120,6 +123,7 @@ impl Held {
 
 struct Listener {
     keycode: u16,
+    flags: u64,
     on_press: Box<dyn Fn() + Send>,
     tap: CFRef,
     held: std::sync::Mutex<Held>,
@@ -144,7 +148,7 @@ extern "C" fn on_event(_proxy: CFRef, kind: u32, event: CFRef, user: *mut c_void
                 )
             };
             let mut held = listener.held.lock().expect("held lock");
-            if is_press(code, repeat, flags, listener.keycode) && held.down() {
+            if is_press(code, repeat, flags, listener.keycode, listener.flags) && held.down() {
                 drop(held);
                 (listener.on_press)();
             }
@@ -168,9 +172,10 @@ pub struct KeyTap {
 }
 
 impl KeyTap {
-    /// Listens for `keycode` on a thread of its own. None without Input
-    /// Monitoring, or when the OS refuses the tap.
-    pub fn start(keycode: u16, on_press: Box<dyn Fn() + Send>) -> Option<Self> {
+    /// Listens for `keycode` held with exactly `flags` (from [`chord_flags`])
+    /// on a thread of its own. None without Input Monitoring, or when the OS
+    /// refuses the tap.
+    pub fn start(keycode: u16, flags: u64, on_press: Box<dyn Fn() + Send>) -> Option<Self> {
         // Never let creating the tap be what asks: Settings asks, on purpose
         if access() != PermissionState::Granted {
             return None;
@@ -181,6 +186,7 @@ impl KeyTap {
             .spawn(move || {
                 let mut listener = Box::new(Listener {
                     keycode,
+                    flags,
                     on_press,
                     tap: std::ptr::null_mut(),
                     held: std::sync::Mutex::default(),
@@ -247,25 +253,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_offered_key_has_a_code() {
-        for n in 1..=12 {
-            assert!(keycode(&format!("F{n}")).is_some(), "F{n}");
-        }
-        assert_eq!(keycode("F9"), Some(0x65));
-        assert_eq!(keycode("KeyA"), None);
+    fn a_chord_carries_its_modifiers_flags() {
+        assert_eq!(chord_flags(Modifiers::default()), 0);
+        let all = Modifiers {
+            ctrl: true,
+            alt: true,
+            shift: true,
+        };
+        assert_eq!(chord_flags(all), SHIFT | CONTROL | OPTION);
     }
 
     #[test]
     fn a_bookmark_is_the_bare_key_pressed_once() {
         const FN: u64 = 0x0080_0000;
-        assert!(is_press(0x65, 0, 0, 0x65));
+        assert!(is_press(0x65, 0, 0, 0x65, 0));
         // F keys carry the function flag
-        assert!(is_press(0x65, 0, FN, 0x65));
+        assert!(is_press(0x65, 0, FN, 0x65, 0));
         // Held down: only the first press counts
-        assert!(!is_press(0x65, 1, 0, 0x65));
+        assert!(!is_press(0x65, 1, 0, 0x65, 0));
         // A chord with F9 is something else
-        assert!(!is_press(0x65, 0, 0x0010_0000, 0x65));
-        assert!(!is_press(0x64, 0, 0, 0x65));
+        assert!(!is_press(0x65, 0, COMMAND, 0x65, 0));
+        assert!(!is_press(0x64, 0, 0, 0x65, 0));
+    }
+
+    #[test]
+    fn a_chord_bookmarks_with_exactly_its_modifiers() {
+        const CAPS_LOCK: u64 = 0x0001_0000;
+        let ctrl_shift = SHIFT | CONTROL;
+        assert!(is_press(0x0b, 0, ctrl_shift, 0x0b, ctrl_shift));
+        // Caps Lock on changes nothing
+        assert!(is_press(0x0b, 0, ctrl_shift | CAPS_LOCK, 0x0b, ctrl_shift));
+        assert!(!is_press(0x0b, 0, CONTROL, 0x0b, ctrl_shift));
+        assert!(!is_press(0x0b, 0, ctrl_shift | OPTION, 0x0b, ctrl_shift));
+        // The bare key types, and is no bookmark
+        assert!(!is_press(0x0b, 0, 0, 0x0b, ctrl_shift));
     }
 
     /// Holding the key sends repeats that look like presses at this level;
@@ -283,7 +304,7 @@ mod tests {
     /// Without Input Monitoring the OS refuses the tap, and says so.
     #[test]
     fn a_tap_starts_only_with_input_monitoring() {
-        let tap = KeyTap::start(0x65, Box::new(|| {}));
+        let tap = KeyTap::start(0x65, 0, Box::new(|| {}));
         assert_eq!(tap.is_some(), access() == PermissionState::Granted);
     }
 }

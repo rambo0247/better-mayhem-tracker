@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Better Mayhem Tracker</title>
+  </head>
+  <!-- The notice a bookmark press shows over the game (src-tauri/src/recording/overlay.rs) -->
+  <body>
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" />
+      </svg>
+      <div class="text">
+        <div id="title" class="title"></div>
+        <div id="detail" class="detail"></div>
+      </div>
+    </div>
+    <script type="module" src="/src/overlay/main.ts"></script>
+  </body>
+</html>

@@ -2,6 +2,7 @@
 //! clips and media built on them.
 
 pub mod app;
+pub mod bookmark_key;
 pub mod capture;
 pub mod editing;
 pub mod events;
@@ -13,6 +14,7 @@ pub mod machine;
 pub mod macos;
 pub mod media;
 pub mod mixer;
+pub mod overlay;
 pub mod permissions;
 pub mod pipeline;
 pub mod plan;

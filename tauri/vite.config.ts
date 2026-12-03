@@ -32,5 +32,10 @@ export default defineConfig({
   plugins: [appOnly, solid(), tailwindcss()],
   clearScreen: false,
   server: { port: 1420, strictPort: true, watch: { ignored: ["**/src-tauri/**"] } },
-  build: { target: "safari16", outDir: "dist" },
+  build: {
+    target: "safari16",
+    outDir: "dist",
+    // overlay.html is the notice a bookmark press shows over the game
+    rolldownOptions: { input: { main: "index.html", overlay: "overlay.html" } },
+  },
 });

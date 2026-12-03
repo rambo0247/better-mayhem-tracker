@@ -2,6 +2,7 @@ import { createSignal, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Capabilities } from "../bindings";
 import { api } from "../lib/api-shim";
+import { keyLabel } from "../lib/bookmarkKey";
 import type { SetupReason } from "../lib/recordingSetup";
 import {
   RECORDING_DEFAULTS,
@@ -149,7 +150,7 @@ export default function RecordingSetupDialog(props: {
             />
           </Part>
           <Part
-            title={`Bookmark key (${settings().hotkey})`}
+            title={`Bookmark key (${keyLabel(settings().hotkey, IS_MAC)})`}
             description="Press it in a game to mark a moment and get a clip of it."
             checked={settings().bookmarkHotkey}
             onChange={toggleHotkey}

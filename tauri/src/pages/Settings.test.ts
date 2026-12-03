@@ -186,6 +186,14 @@ describe("recording settings", () => {
     expect("extra" in s).toBe(false);
   });
 
+  test("a bookmark key Settings couldn't have stored is the default", () => {
+    const stored = (hotkey: string) => parseRecordingSettings(JSON.stringify({ hotkey })).hotkey;
+    expect(stored("Ctrl+Shift+KeyB")).toBe("Ctrl+Shift+KeyB");
+    expect(stored("Numpad5")).toBe("Numpad5");
+    expect(stored("Hyper+Q")).toBe("F9");
+    expect(stored("")).toBe("F9");
+  });
+
   test("game audio saved before desktop audio existed carries over", () => {
     const old = { gameAudio: { enabled: false, volume: 40 }, discordAudio: { enabled: true } };
     expect(parseRecordingSettings(JSON.stringify(old)).desktopAudio).toEqual({

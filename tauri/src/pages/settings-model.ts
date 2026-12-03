@@ -4,6 +4,7 @@ import type {
   ImportProgress,
   PermissionState,
 } from "../bindings";
+import { isBookmarkKey } from "../lib/bookmarkKey";
 import recordingDefaults from "../lib/recording-defaults.json";
 
 type Count = (value: number) => string;
@@ -171,6 +172,7 @@ export function parseRecordingSettings(raw: unknown): RecordingSettings {
     micAudio: volume(s.micAudio),
     maxStorageGb: whole(s.maxStorageGb, 1, 100_000),
     keepFullGamesDays: whole(s.keepFullGamesDays, 0, 3650),
+    hotkey: isBookmarkKey(s.hotkey) ? s.hotkey : RECORDING_DEFAULTS.hotkey,
   };
 }
 
