@@ -763,24 +763,27 @@ mod appkit {
 /// The macOS View menu owns Cmd+Alt+I, so the page never passes it on to the
 /// runtime's binding, which would toggle the devtools a second time.
 pub fn devtools_keys_script() -> String {
-    let mac = cfg!(target_os = "macos");
+    // The file is a module so the page's tests can import it
+    let script = include_str!("devtools_keys.js").replacen("export default ", "", 1);
     format!(
-        r#"(() => {{
-  const mac = {mac};
-  const toggle = () => window.__TAURI_INTERNALS__.invoke("plugin:webview|internal_toggle_devtools");
-  window.addEventListener("keydown", (event) => {{
-    // Settings' bookmark key picker takes F12 while it listens
-    const picking = document.querySelector("[data-key-capture]") !== null;
-    if (!picking && (event.key === "F12" || (mac && event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "i"))) toggle();
-    else if (mac && event.metaKey && event.altKey && event.code === "KeyI") event.stopImmediatePropagation();
-  }}, true);
-}})();"#
+        "(() => {{\n{script}devtoolsKeys({});\n}})();",
+        cfg!(target_os = "macos")
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // devtools_keys.test.ts runs the function; this checks the page gets it as a script
+    #[test]
+    fn the_devtools_script_calls_the_module_function_without_its_export() {
+        let script = devtools_keys_script();
+        assert!(!script.contains("export "));
+        assert!(script.contains("function devtoolsKeys(mac)"));
+        let call = format!("devtoolsKeys({});", cfg!(target_os = "macos"));
+        assert!(script.contains(&call));
+    }
 
     #[test]
     fn close_hides_to_tray_unless_the_setting_is_false() {
