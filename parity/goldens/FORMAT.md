@@ -58,7 +58,7 @@ Most handlers return errors as data (`{ success: false, error }`), so `error` ou
 
 ## Events (`events/<scenario>.jsonl`)
 
-One JSON object per line, in the order the main process sent them: `{ "seq", "event", "payload"?, "cause" }`. `payload` is absent for an event with no payload (`lcu:games-updated`). `cause` is `{ "channel", "case" }` when an invoke was running, and `"scenario"` otherwise. Timestamps are not in the files, because they would differ on every run. Raw timings are in `parity/out/golden/raw/`, which no later unit reads.
+One JSON object per line, in the order the main process sent them: `{ "seq", "event", "payload"?, "cause" }`. `payload` is absent for an event with no payload (`lcu:games-updated`). `cause` is `{ "channel", "case" }` when an invoke was running, and `"scenario"` otherwise. Timestamps are not in the files, because they would differ on every run.
 
 A scenario file is one recording session, named for it. Files today:
 

@@ -8,7 +8,7 @@ The installed app keeps its data in `~/Library/Application Support/better-mayhem
 
 Electron only ever launches through `run-electron.ts`. It runs a stub `package.json` named `bmt-parity-electron` with `--user-data-dir` inside a fresh run folder, and loads `seam.cjs`, which aborts any write under the real folder (including through `better-sqlite3`) and logs it as `blocked-write` in `seam.log`. Lanes show zero blocked writes.
 
-Never commit anything made from real data. `out/` and `snapshots/` are gitignored. The anonymized fixture is committed only after the operator has read it (decision E2).
+Never commit anything made from real data. `out/` is gitignored, and so is `snapshots/` except the anonymized fixture in `snapshots/fixture`, committed once the operator had read it (decision E2).
 
 ## Setup
 
@@ -136,9 +136,7 @@ cd tauri && CI=true bun run tauri build --debug --no-bundle --features parity-dr
 
 A driver build carries its own bundle identifier, `com.better-mayhem-tracker.parity`. WebKit keeps a webview's storage in `~/Library/WebKit/<bundle id>` and `~/Library/Caches/<bundle id>` whatever `HOME` says, and Tauri names the app's data folders by the same identifier, so a driver build under `com.better-mayhem-tracker.app` would fill the real app's folders. `build.rs` merges the parity identifier into `TAURI_CONFIG` whenever the `parity-driver` feature builds, which covers `cargo` and `--no-bundle` builds. A bundled driver build also needs it in its `Info.plist`, which the CLI writes from its own config: `CI=true bun run tauri build --debug --bundles app --features parity-driver --config src-tauri/tauri.parity.conf.json`. `run-tauri.ts` refuses to launch a binary whose embedded config or enclosing `.app` names the production identifier, or that lacks the parity one.
 
-`run-tauri.ts` launches `tauri/src-tauri/target/debug/better-mayhem-tracker-tauri` (or `$CARGO_TARGET_DIR/debug/...`, or `--binary`) with a fresh token. The driver listens on `127.0.0.1`, refuses any request without the token or from another host, and offers primitives: `eval` (awaits promises), `mouse` and `key` (native events sent to the webview, so the window is never made key and the app never activates), `wheel`, `resize`, `navigate`, `reload`, `snapshot` (the webview's own pixels, converted to sRGB), `emit` (one of the 11 events through its typed emitter in `events.rs`), `info`, `quit`. Selector rules, settle, and states stay in TypeScript, shared with Electron.
-
-`run-tauri.ts` launches `tauri/src-tauri/target/debug/better-mayhem-tracker-tauri` (or `$CARGO_TARGET_DIR/debug/...`, or `--binary`) with a fresh token. The driver listens on `127.0.0.1`, refuses any request without the token or from another host, keeps the page on the origin it opened at, and offers primitives: `eval` (awaits promises), `mouse` and `key` (native events sent to the webview, so the window is never made key and the app never activates), `wheel`, `resize`, `page-height`, `navigate`, `reload`, `snapshot` (the webview's own pixels, converted to sRGB), `info`, `quit`. Selector rules, settle, and states stay in TypeScript, shared with Electron.
+`run-tauri.ts` launches the newest driver build under `tauri/src-tauri/target/debug/` (or `$CARGO_TARGET_DIR/debug/`, or `--binary`) with a fresh token. The driver listens on `127.0.0.1`, refuses any request without the token or from another host, keeps the page on the origin it opened at, and offers the primitives `dispatch` in `parity_driver.rs` lists. `mouse` and `key` send native events to the webview, so the window is never made key and the app never activates; `snapshot` returns the webview's own pixels, converted to sRGB. Selector rules, settle, and states stay in TypeScript, shared with Electron.
 
 - `--renderer electron` loads `out/renderer` from a `parity:` scheme (`http://parity.localhost` on Windows), serves the data's asset cache under `asset:` the way Electron's cache files it, and installs `replay-api.js`, which answers `window.api` from `parity/out/golden` (T05's format, `goldens/FORMAT.md`). Matching follows FORMAT.md: equal canonical arguments, the lowest `seq` on a tie, write groups in `seq` order behind one cursor per channel, then the `default` case. A call answered by `default` is a miss, and a call with no golden throws `ReplayMiss`. Each state's misses and calls are in its `.meta.json`, and capture fails a state with a miss its row does not declare in `replayMisses`. A setting written with a golden is read back, across the reload each state does.
 - The page clock is frozen at the same instant as Electron's, `TZ` is `America/New_York`, and macOS gets `-AppleLanguages (en-US)`. WebView2 gets the same Chromium switches as Electron: device scale 2, sRGB, `--disable-gpu`, `--lang=en-US`.
@@ -149,7 +147,7 @@ A driver build carries its own bundle identifier, `com.better-mayhem-tracker.par
 
 ## Windows
 
-`.github/workflows/parity.yml` runs the baseline on `windows-latest`. The fixture is not committed yet, so the workflow takes it from a workflow_dispatch input (`fixture_run`, the run id holding a `parity-fixture` artifact) and otherwise skips with a notice. Without the Riot asset cache, icons do not load, which affects both of two Windows runs the same way.
+`.github/workflows/parity.yml` runs the baseline on `windows-latest`. The workflow takes the fixture from a workflow_dispatch input (`fixture_run`, the run id holding a `parity-fixture` artifact) and otherwise skips with a notice. Without the Riot asset cache, icons do not load, which affects both of two Windows runs the same way.
 
 Electron runs with `--disable-gpu` by default, because GPU compositing repeats less between runs (waiver W1). `PARITY_GPU=on` turns the GPU back on, and any other value but `off` is an error. Electron also runs with `--disable-partial-raster`, since partial raster made the antialiased edges of icons depend on invalidation order. `PARITY_ELECTRON_ARGS` adds Chromium flags, such as `--disable-renderer-backgrounding`. `SEAM_DOCK=show` keeps the Dock icon for a comparison run.
 
@@ -161,16 +159,11 @@ Every spawning command runs under `lib/capped.sh <headroom>`, which caps process
 
 ## The parity report (T40)
 
-`report.ts run` captures every state for this platform in trunk Electron and in the head Tauri driver build on its own Solid UI and Rust commands, diffs each pair (side-by-side images in `<out>/tauri-<platform>/cross-engine/`), replays the goldens with `cargo test --features parity-driver --test golden`, runs `tauri/scripts/react-isms.ts` and `export_bindings --check`, and writes `<out>/report-<platform>.json` with a contact sheet beside it. On the operator's Mac it needs `--tools <dir>` naming `wait-no-game.sh`, `capture-slot.sh` and `build-slot.sh`, which it puts in front of every app launch and cargo run. `--electron-baseline <dir>` reuses an Electron capture instead of launching Electron.
+`report.ts run` captures every state for this platform in trunk Electron and in the head Tauri driver build on its own Solid UI and Rust commands, diffs each pair (side-by-side images in `<out>/tauri-<platform>/cross-engine/`), replays the goldens with `cargo test --features parity-driver --test golden`, runs `export_bindings --check`, and writes `<out>/report-<platform>.json` with a contact sheet beside it. On the operator's Mac it needs `--tools <dir>` naming `wait-no-game.sh`, `capture-slot.sh` and `build-slot.sh`, which it puts in front of every app launch and cargo run. `--electron-baseline <dir>` reuses an Electron capture instead of launching Electron.
 
 `report.ts render --run <report-mac.json> --run <report-win.json> --perf <perf.ts json> ...` writes `docs/tauri-port/parity-report.md`: the state table for both platforms, the golden count against 61, the before and after table from `perf.ts` sweeps, the checks, masks, and the entries of the Engine-difference register section of this README. It exits 1 when any state, golden, check or metric fails, or a platform is missing. It judges the page budget at E1's 1.5% (the operator's decision of 2026-11-23); every other gate is `diff.ts`'s.
 
 Windows runs the same `report.ts run` in parity.yml's `report-windows` job: `gh workflow run parity.yml --ref <branch> -f lanes=report -f fixture_run=<id> [-f golden_run=<id>]`, then `gh run download <run> --name parity-report-windows`.
-
-## Known limits
-
-- `bun lint --flavor eslint` is what lints parity. Without the flavor, Bun walks up to the root `.oxlintrc.json`, whose ignore patterns name `parity`, and lints nothing. At the root, `bun run lint` runs both workspaces' scripts.
-- Overlays and menus belong to T04.
 
 ## Perf probe (T06)
 

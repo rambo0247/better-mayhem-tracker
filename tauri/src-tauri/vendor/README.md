@@ -2,7 +2,7 @@
 
 ## tauri-runtime-wry 3.0.0-alpha.6
 
-This is a copy of the crates.io release (`src/lib.rs` sha256 `7fd848ed…7d61`, upstream commit `81bfb7ca8f1a17be1e48c9b0d167c77b2137f9d3`, `crates/tauri-runtime-wry`), with one change. `Cargo.toml` puts it in place of the registry crate through `[patch.crates-io]`. Its `Cargo.lock` and `.cargo-ok` were left out. Every changed line is marked `PATCHED` in `src/lib.rs`.
+This is a copy of the crates.io release (`src/lib.rs` sha256 `7fd848ed…7d61`, upstream commit `81bfb7ca8f1a17be1e48c9b0d167c77b2137f9d3`, `crates/tauri-runtime-wry`), with one change. `Cargo.toml` puts it in place of the registry crate through `[patch.crates-io]`. Its `Cargo.lock` and `.cargo-ok` were left out.
 
 **Why.** `Context<T>` derives `Clone` and is declared `Send` and `Sync`. It held `DispatcherMainThreadContext<T>` by value, and that held tao's `EventLoopWindowTarget`. On Windows, the target holds `runner_shared: Rc<EventLoopRunner<T>>` (tao 0.37.3, `platform_impl/windows/event_loop.rs`). Every Tauri handle (`AppHandle`, `Window`, `Webview` and their dispatchers) holds a `Context`, so cloning a handle cloned that `Rc`. The app clones handles on tokio workers, for example the LCU tasks in `src/lcu/mod.rs` that clone themselves into spawned tasks. Those clones raced the main thread's non-atomic count. In a debug build, a lost update aborted the app in `Rc::inc_strong` (`alloc/src/rcs/rc.rs:3944`, "unsafe precondition(s) violated: hint::assert_unchecked must never be called when the condition is false"). The parity driver saw this as an app gone about 10 s after a capture. In a release build, the count goes wrong silently, which is undefined behaviour. macOS is not affected, because tao's macOS target holds no `Rc`.
 
