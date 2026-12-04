@@ -213,6 +213,13 @@ jobs:
         working-directory: tauri/src-tauri
         run: cargo test -- -Z unstable-options --shuffle
 
+      # Every test writes under its own temporary folder, never the checkout
+      - name: The tests left the checkout as they found it
+        shell: bash
+        run: |
+          left=$(git status --porcelain --untracked-files=all)
+          if [ -n "$left" ]; then echo "$left"; exit 1; fi
+
       - name: Build
         run: bun run tauri build --debug
 
@@ -321,6 +328,13 @@ jobs:
           export BMT_GOLDEN_DIR="$GITHUB_WORKSPACE/parity/goldens/data"
           export BMT_GOLDEN_DATA="$GITHUB_WORKSPACE/parity/snapshots/fixture/data"
           cargo test --features parity-driver -- -Z unstable-options --shuffle
+
+      # Every test writes under its own temporary folder, never the checkout
+      - name: The tests left the checkout as they found it
+        shell: bash
+        run: |
+          left=$(git status --porcelain --untracked-files=all)
+          if [ -n "$left" ]; then echo "$left"; exit 1; fi
 
       - uses: ./.github/actions/save-rust
         with:

@@ -83,3 +83,6 @@ pedantic = "error"
 [fmt]
 printWidth = 100
 ignorePatterns = ["out/", "snapshots/", "goldens/data/"]
+
+[test]
+preload = ["./test/setup.ts"]

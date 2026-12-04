@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { afterEach, beforeEach } from "bun:test";
 import { Window } from "happy-dom";
 import { transform } from "@solidjs/compiler";
+import { guardEnv } from "./env-guard";
 
 const win = new Window({ url: "http://localhost/" });
 for (const key of [
@@ -96,6 +97,19 @@ afterEach(() => {
 
 // Every test starts from an empty fake API: no calls, listeners or returns left
 // by the test before, in this file or another (a file that forgot to reset
-// once handed its calls to whichever test ran next)
-const { fake } = await import("./fakeApi");
-beforeEach(() => fake.reset());
+// once handed its calls to whichever test ran next). Likewise Tauri's
+// internals: whatever mockIPC a test left, the next has only the fake's invoke.
+const { fake, installTauriInternals } = await import("./fakeApi");
+const { clearMocks } = await import("@tauri-apps/api/mocks");
+beforeEach(() => {
+  fake.reset();
+  clearMocks();
+  installTauriInternals();
+});
+
+// Every test ends with an empty page, whatever its file tears down itself
+afterEach(() => {
+  document.body.innerHTML = "";
+});
+
+guardEnv();
