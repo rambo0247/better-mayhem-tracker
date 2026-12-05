@@ -468,8 +468,8 @@ pub struct GamePoll<'a> {
     pub game_id: i64,
     /// `gameData.gameTime`, unrounded seconds
     pub game_time_s: f64,
-    /// When the answer was read: the wall-clock half of the video sync pair
-    pub read_at: std::time::Instant,
+    /// When the request went out: the wall-clock half of the video sync pair
+    pub asked_at: std::time::Instant,
     pub players: &'a [LivePlayer],
     /// `events.Events`
     pub feed: &'a [Value],
@@ -924,12 +924,13 @@ impl LiveTracker {
         let mut map_id = None;
 
         // Neither request needs the other's answer, and this runs every poll
-        // tick, so the two round trips overlap
+        // tick, so the two round trips overlap. The game reads its clock after
+        // this moment, which is what lines its clock up with a recording
+        let asked_at = std::time::Instant::now();
         let (session, data) = tokio::join!(
             self.client.request_json(SESSION_PATH),
             self.game.get(ALL_GAME_DATA_PATH)
         );
-        let read_at = std::time::Instant::now();
         let (session, data) = (session.ok(), data.ok());
         let session = session.as_ref();
         let game_data = opt_prop(session, "gameData");
@@ -1026,7 +1027,7 @@ impl LiveTracker {
             self.env.game_polled(&GamePoll {
                 game_id: id as i64,
                 game_time_s: number_or_zero(opt_prop(game, "gameTime")),
-                read_at,
+                asked_at,
                 players: &players,
                 feed: &feed,
             });
@@ -1373,7 +1374,7 @@ impl<R: tauri::Runtime> TrackingEnv for AppEnv<R> {
             .0
             .try_state::<crate::recording::service::RecordingService>()
         {
-            service.game_polled(poll.game_id, poll.game_time_s, poll.read_at);
+            service.game_polled(poll.game_id, poll.game_time_s, poll.asked_at);
         }
         let Some(event_log) = self.0.try_state::<crate::recording::events::EventLog>() else {
             return;

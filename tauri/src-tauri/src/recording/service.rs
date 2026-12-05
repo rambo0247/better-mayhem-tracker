@@ -25,7 +25,7 @@ use super::mixer::Mixer;
 use super::pipeline::AudioPipeline;
 use super::retention;
 use super::settings::RecordingSettings;
-use super::sync::video_offset_ms;
+use super::sync::GameZero;
 use crate::db::Database;
 use crate::lcu::LcuStatus;
 use crate::log;
@@ -78,7 +78,7 @@ enum Message {
     Poll {
         game_id: i64,
         game_time_s: f64,
-        read_at: Instant,
+        asked_at: Instant,
     },
     Capture(CaptureEvent),
     SettingsChanged,
@@ -89,7 +89,7 @@ enum Message {
 pub struct RecordingService {
     tx: Sender<Message>,
     status: Arc<Mutex<RecordingStatus>>,
-    /// The game's latest clock reading: (game, game seconds, when read)
+    /// The game's latest clock reading: (game, game seconds, when asked)
     last_poll: Arc<Mutex<Option<(i64, f64, Instant)>>>,
 }
 
@@ -129,13 +129,14 @@ impl RecordingService {
         let _ = self.tx.send(Message::Client(status));
     }
 
-    /// One answer from the game's live API: the game clock and when it was read.
-    pub fn game_polled(&self, game_id: i64, game_time_s: f64, read_at: Instant) {
-        *self.last_poll.lock().expect("poll lock") = Some((game_id, game_time_s, read_at));
+    /// One answer from the game's live API: the game clock and when it was
+    /// asked for.
+    pub fn game_polled(&self, game_id: i64, game_time_s: f64, asked_at: Instant) {
+        *self.last_poll.lock().expect("poll lock") = Some((game_id, game_time_s, asked_at));
         let _ = self.tx.send(Message::Poll {
             game_id,
             game_time_s,
-            read_at,
+            asked_at,
         });
     }
 
@@ -146,8 +147,8 @@ impl RecordingService {
     /// The running game and its clock now, carried forward from the latest
     /// poll; none outside a game.
     pub fn game_clock(&self) -> Option<(i64, i64)> {
-        let (game_id, game_time_s, read_at) = (*self.last_poll.lock().expect("poll lock"))?;
-        let since = read_at.elapsed();
+        let (game_id, game_time_s, asked_at) = (*self.last_poll.lock().expect("poll lock"))?;
+        let since = asked_at.elapsed();
         (since < CLOCK_STALE).then(|| {
             (
                 game_id,
@@ -179,8 +180,8 @@ struct Session {
     mux: JoinHandle<io::Result<Option<VideoFormat>>>,
     /// µs since `t0` of the first keyframe written: video time 0
     origin_us: Arc<AtomicI64>,
-    /// The first poll answered after capture began: (µs since `t0`, game seconds)
-    first_poll: Option<(i64, f64)>,
+    /// When the game clock read 0, from every poll since capture began
+    game_zero: GameZero,
     partial: PathBuf,
     folder: PathBuf,
     sidecar: Sidecar,
@@ -260,8 +261,8 @@ impl Worker {
                 Some(Message::Poll {
                     game_id,
                     game_time_s,
-                    read_at,
-                }) => self.poll(game_id, game_time_s, read_at),
+                    asked_at,
+                }) => self.poll(game_id, game_time_s, asked_at),
                 Some(Message::Capture(event)) => self.capture_event(event),
                 Some(Message::SettingsChanged) => self.settings_changed(),
             }
@@ -386,25 +387,24 @@ impl Worker {
         }
     }
 
-    fn poll(&mut self, game_id: i64, game_time_s: f64, read_at: Instant) {
+    fn poll(&mut self, game_id: i64, game_time_s: f64, asked_at: Instant) {
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        if session.game_id != game_id || read_at < session.t0 {
+        if session.game_id != game_id || asked_at < session.t0 {
             return;
         }
-        if session.first_poll.is_none() {
-            let read_at_us = read_at.duration_since(session.t0).as_micros() as i64;
-            session.first_poll = Some((read_at_us, game_time_s));
-        }
+        let asked_at_us = asked_at.duration_since(session.t0).as_micros() as i64;
+        session.game_zero.poll(asked_at_us, game_time_s);
         // The video's first keyframe may land after the first poll; the
-        // offset waits for both, and the sidecar keeps it for a crash
+        // offset waits for both, and the sidecar keeps the latest for a crash
         let origin = session.origin_us.load(Ordering::SeqCst);
-        if session.sidecar.offset_ms.is_none()
-            && origin != NO_ORIGIN
-            && let Some((read_at_us, game_time_s)) = session.first_poll
-        {
-            session.sidecar.offset_ms = Some(video_offset_ms(origin, read_at_us, game_time_s));
+        if origin == NO_ORIGIN {
+            return;
+        }
+        let offset_ms = session.game_zero.video_offset_ms(origin);
+        if session.sidecar.offset_ms != offset_ms {
+            session.sidecar.offset_ms = offset_ms;
             if let Err(err) = finish::write_sidecar(&session.partial, &session.sidecar) {
                 log::info(format!("Writing the capture's sidecar failed: {err}"));
             }
@@ -525,7 +525,7 @@ impl Worker {
             pipeline,
             mux,
             origin_us,
-            first_poll: None,
+            game_zero: GameZero::default(),
             partial,
             folder,
             sidecar,
@@ -647,11 +647,12 @@ impl Worker {
             return Err("no video reached the file".into());
         };
         let origin = session.origin_us.load(Ordering::SeqCst);
-        let offset_ms = match session.first_poll {
-            Some((read_at_us, game_time_s)) if origin != NO_ORIGIN => {
-                video_offset_ms(origin, read_at_us, game_time_s)
-            }
-            _ => {
+        let offset_ms = match (origin != NO_ORIGIN)
+            .then(|| session.game_zero.video_offset_ms(origin))
+            .flatten()
+        {
+            Some(offset_ms) => offset_ms,
+            None => {
                 log::info("No game clock reading during the recording; events line up at 0");
                 0
             }
@@ -1018,12 +1019,12 @@ mod tests {
     fn a_game_is_captured_and_kept_as_a_seekable_file_with_its_clock_offset() {
         let (env, saved) = env("game");
         let recorder = Arc::new(FakeRecorder::new(PermissionState::Granted, 0));
-        // A bookmark a second after the poll below: inside the 2 s video
+        // A bookmark at game time 1 s: inside the 2 s video
         env.db
             .with(|conn| {
                 conn.execute(
                     "INSERT INTO game_events (game_id, seq, kind, game_time_ms)
-                     VALUES (42, 1000000, 'Bookmark', 31000)",
+                     VALUES (42, 1000000, 'Bookmark', 1000)",
                     [],
                 )
             })
@@ -1042,9 +1043,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let recording = Instant::now();
+        // The loading screen: the game answers, its clock not started
+        service.game_polled(42, 0.0, recording);
         std::thread::sleep(Duration::from_millis(500));
         let polled = Instant::now();
-        service.game_polled(42, 30.0, polled);
+        service.game_polled(42, 0.25, polled);
         // How far into the video the poll came, as the clock measured it: a
         // busy machine oversleeps
         let into_video = (polled - recording).as_millis() as i64;
@@ -1070,9 +1073,10 @@ mod tests {
             })
             .unwrap();
         assert_eq!((stored_ms, fps), (duration as i64, 60));
-        // Read at game time 30 s, that far into the video: the video began
-        // a moment before its status said so
-        let expected = into_video - 30_000;
+        // Asked at game time 0.25 s, that far into the video: the video
+        // began a moment before its status said so. The loading screen's
+        // poll, read with the clock still at 0, doesn't count
+        let expected = into_video - 250;
         assert!(
             (expected - 50..=expected + 300).contains(&offset),
             "{offset} against {expected}"
