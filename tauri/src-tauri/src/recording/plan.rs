@@ -53,6 +53,37 @@ fn multikill(streak: i64) -> (&'static str, &'static str) {
     }
 }
 
+/// How long the announcer keeps a multikill's banner up: a double kill's
+/// stayed 2.75 s in a recorded game.
+const BANNER_MS: i64 = 3_000;
+
+/// How long a multikill clip holds after its last banner has gone.
+const AFTER_BANNER_MS: i64 = 1_000;
+
+/// When the banner for the last of a streak's multikills, at `times` in
+/// order, leaves the screen. One banner shows at a time; a multikill that
+/// comes while one is up waits for it, and a later one takes its place, so a
+/// quick quadra shows DOUBLE KILL and then QUADRA KILL, never the triple.
+fn banners_end(times: &[i64]) -> i64 {
+    let mut shown_until = i64::MIN;
+    let mut waiting = false;
+    for &at in times {
+        if waiting && shown_until <= at {
+            shown_until += BANNER_MS;
+            waiting = false;
+        }
+        if shown_until <= at {
+            shown_until = at + BANNER_MS;
+        } else {
+            waiting = true;
+        }
+    }
+    if waiting {
+        shown_until += BANNER_MS;
+    }
+    shown_until
+}
+
 fn is_kill(event: &GameEvent) -> bool {
     event.kind == "ChampionKill"
 }
@@ -109,6 +140,16 @@ fn moments(events: &[GameEvent], settings: &RecordingSettings) -> Vec<Moment> {
                     .filter(|e| is_kill(e) && killer_name(e) == killer && e.game_time_ms <= at)
                     .nth((n - 1) as usize)
                     .map_or(at, |e| e.game_time_ms);
+                // The clip runs on a moment past the streak's last banner
+                let streak: Vec<i64> = events[..=i]
+                    .iter()
+                    .filter(|e| {
+                        e.kind == "Multikill"
+                            && killer_name(e) == killer
+                            && (first..=at).contains(&e.game_time_ms)
+                    })
+                    .map(|e| e.game_time_ms)
+                    .collect();
                 let title = if side == Some(Side::Ally) {
                     let who = killer.unwrap_or("Ally");
                     format!("{name} by {who}")
@@ -117,7 +158,7 @@ fn moments(events: &[GameEvent], settings: &RecordingSettings) -> Vec<Moment> {
                 };
                 out.push(Moment {
                     start_ms: first - before,
-                    end_ms: at + after,
+                    end_ms: (at + after).max(banners_end(&streak) + AFTER_BANNER_MS),
                     at_ms: at,
                     kind,
                     title,
@@ -300,6 +341,41 @@ mod tests {
                 title: "Triple kill".into(),
             }]
         );
+    }
+
+    #[test]
+    fn a_quick_multikill_clip_runs_on_past_its_banner() {
+        // A recorded quadra: the double's banner held the screen, the triple
+        // never showed, and QUADRA KILL came up as the double's went
+        let events = vec![
+            kill(1, 302.670, FRIEND, FOE),
+            kill(2, 308.087, FRIEND, FOE),
+            event(3, "Multikill", 308.087, FRIEND, json!({"KillStreak": 2})),
+            kill(4, 308.754, FRIEND, FOE),
+            event(5, "Multikill", 308.754, FRIEND, json!({"KillStreak": 3})),
+            kill(6, 309.253, FRIEND, FOE),
+            event(7, "Multikill", 309.253, FRIEND, json!({"KillStreak": 4})),
+        ];
+        let mut s = settings();
+        s.ally_multikills = true;
+        s.seconds_after = 1;
+        let clips = plan_clips(&events, &s, 0, 600_000);
+        // QUADRA KILL shows 311.087..314.087, and the clip holds a second
+        assert_eq!(clips[0].end_ms, 315_087);
+        // A longer wait after the kill than the banners needs no more
+        s.seconds_after = 8;
+        assert_eq!(plan_clips(&events, &s, 0, 600_000)[0].end_ms, 317_253);
+    }
+
+    #[test]
+    fn banners_queue_one_at_a_time_and_the_latest_waiting_one_shows() {
+        assert_eq!(banners_end(&[0]), 3_000);
+        // Far apart, each shows as it comes
+        assert_eq!(banners_end(&[0, 5_000]), 8_000);
+        // The triple and quadra wait on the double; only the quadra shows
+        assert_eq!(banners_end(&[0, 1_000, 2_000]), 6_000);
+        // A penta after the waiting quadra has shown waits on it in turn
+        assert_eq!(banners_end(&[0, 1_000, 2_000, 4_000]), 9_000);
     }
 
     #[test]
