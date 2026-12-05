@@ -2,13 +2,15 @@ import { createSignal, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { ClipInfo, RecordingInfo } from "../bindings";
 import { mediaUrl } from "../lib/asset-url";
-import { ensureCover, ensureThumbnail } from "../lib/thumbnails";
+import { drawUntilStored, ensureCover, ensureThumbnail } from "../lib/thumbnails";
 import { formatGameTime } from "../lib/gameEvents";
 import { StarIcon } from "./icons";
 import { FilmIcon, PlayIcon } from "./recordingIcons";
 
 // A video's cover, 16:9. One without a saved image is drawn from its video
-// once it scrolls into view, one at a time, then saved for the next launch.
+// once it scrolls into view, one at a time, then saved for the next launch. A
+// draw that fails (the page hidden behind the game, a frame that came back
+// black) is tried again a while later, not left as the film icon.
 function Thumb(props: {
   saved: boolean;
   src: string;
@@ -21,15 +23,23 @@ function Thumb(props: {
 
   onSettled(() => {
     if (props.saved || !box) return;
-    const draw = () => void props.draw().then((ok) => ok && setReady(true));
-    if (typeof IntersectionObserver === "undefined") return draw();
+    let gone = false;
+    const draw = () =>
+      void drawUntilStored(props.draw, () => gone).then((ok) => ok && !gone && setReady(true));
+    if (typeof IntersectionObserver === "undefined") {
+      draw();
+      return () => (gone = true);
+    }
     const watcher = new IntersectionObserver((seen) => {
       if (!seen.some((e) => e.isIntersecting)) return;
       watcher.disconnect();
       draw();
     });
     watcher.observe(box);
-    return () => watcher.disconnect();
+    return () => {
+      gone = true;
+      watcher.disconnect();
+    };
   });
 
   return (

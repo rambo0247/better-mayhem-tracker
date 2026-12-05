@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createSerialQueue } from "./thumbnails";
+import { createSerialQueue, DRAW_TRIES, drawUntilStored } from "./thumbnails";
 
 test("jobs run one at a time, in the order asked", async () => {
   const log: string[] = [];
@@ -37,4 +37,60 @@ test("a failed job answers false and the next one still runs", async () => {
     return true;
   }, false);
   expect(await Promise.all([queue(1), queue(2)])).toEqual([false, true]);
+});
+
+test("a draw that fails is tried again until one stores an image", async () => {
+  let tries = 0;
+  const stored = await drawUntilStored(
+    async () => ++tries === 3,
+    () => false,
+    { pauseMs: 1 },
+  );
+  expect([stored, tries]).toEqual([true, 3]);
+});
+
+test("a cover that never draws gives up after its tries", async () => {
+  let tries = 0;
+  const stored = await drawUntilStored(
+    async () => {
+      tries++;
+      return false;
+    },
+    () => false,
+    { pauseMs: 1 },
+  );
+  expect([stored, tries]).toEqual([false, DRAW_TRIES]);
+});
+
+test("nothing is drawn while the page is hidden, and the draw runs once it shows", async () => {
+  let show!: () => void;
+  const shown = new Promise<void>((resolve) => (show = resolve));
+  let tries = 0;
+  const result = drawUntilStored(
+    async () => {
+      tries++;
+      return true;
+    },
+    () => false,
+    { shown: () => shown, pauseMs: 1 },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(tries).toBe(0);
+  show();
+  expect([await result, tries]).toEqual([true, 1]);
+});
+
+test("a cover that left the page stops trying", async () => {
+  let gone = false;
+  let tries = 0;
+  const stored = await drawUntilStored(
+    async () => {
+      tries++;
+      gone = true;
+      return false;
+    },
+    () => gone,
+    { pauseMs: 1 },
+  );
+  expect([stored, tries]).toEqual([false, 1]);
 });

@@ -1,11 +1,13 @@
 import { api } from "./api-shim";
 import { mediaUrl } from "./asset-url";
 import { coverMs } from "./recordings";
-import { drawFrameAt } from "./videoFrames";
+import { blank, drawFrameAt } from "./videoFrames";
 
 // Thumbnails are drawn by the webview, which can decode the video: a clip's
 // frame a second in, a full game's at its busiest fight, scaled down and saved
-// back so the next launch just shows them.
+// back so the next launch just shows them. A black frame is never saved: a
+// webview behind the game or minimized can hand back black instead of the
+// frame, and a saved image is never drawn again.
 
 export const THUMB_WIDTH = 320;
 const WAIT_MS = 15_000;
@@ -45,7 +47,10 @@ function once(target: HTMLVideoElement, event: string): Promise<void> {
   });
 }
 
-/** A frame of `src` at `atMs` (or a second in), scaled down, as a JPEG data URL. */
+/**
+ * A frame of `src` at `atMs` (or a second in, then further in while those are
+ * black), scaled down, as a JPEG data URL; null when every one is black.
+ */
 async function frameAt(src: string, atMs: number | null): Promise<string | null> {
   const video = document.createElement("video");
   video.muted = true;
@@ -60,10 +65,17 @@ async function frameAt(src: string, atMs: number | null): Promise<string | null>
     canvas.width = THUMB_WIDTH;
     canvas.height = Math.round((THUMB_WIDTH * video.videoHeight) / video.videoWidth);
     const ctx = canvas.getContext("2d");
-    const at = atMs === null ? Math.min(1000, lengthMs / 2) : Math.min(atMs, lengthMs);
+    if (!ctx) return null;
+    const times =
+      atMs === null
+        ? [Math.min(1000, lengthMs / 2), lengthMs / 2, (lengthMs * 3) / 4]
+        : [Math.min(atMs, lengthMs)];
     const area = { x: 0, y: 0, w: canvas.width, h: canvas.height };
-    if (!ctx || !(await drawFrameAt(video, at, ctx, area, { timeoutMs: WAIT_MS }))) return null;
-    return canvas.toDataURL("image/jpeg", 0.8);
+    for (const at of times) {
+      if (!(await drawFrameAt(video, at, ctx, area, { timeoutMs: WAIT_MS }))) return null;
+      if (!blank(ctx, area.x, area.y, area.w, area.h)) return canvas.toDataURL("image/jpeg", 0.8);
+    }
+    return null;
   } finally {
     video.removeAttribute("src");
     video.load();
@@ -86,6 +98,43 @@ async function drawCover(gameId: number): Promise<boolean> {
   if (!jpeg) return false;
   await api.saveThumbnail("recording", recording.id, jpeg);
   return true;
+}
+
+/** Resolves once the page is on screen: a hidden webview doesn't decode video. */
+export function whenShown(): Promise<void> {
+  if (typeof document === "undefined" || document.visibilityState !== "hidden") {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const shown = () => {
+      if (document.visibilityState === "hidden") return;
+      document.removeEventListener("visibilitychange", shown);
+      resolve();
+    };
+    document.addEventListener("visibilitychange", shown);
+  });
+}
+
+export const DRAW_TRIES = 4;
+export const RETRY_MS = 5_000;
+
+/**
+ * Runs `draw` until it stores an image, `DRAW_TRIES` times at most, each once
+ * the page is shown and each a little later than the last; stops early once
+ * `stopped` says the cover left the page. True once one stored.
+ */
+export async function drawUntilStored(
+  draw: () => Promise<boolean>,
+  stopped: () => boolean,
+  { shown = whenShown, pauseMs = RETRY_MS }: { shown?: () => Promise<void>; pauseMs?: number } = {},
+): Promise<boolean> {
+  for (let attempt = 0; attempt < DRAW_TRIES; attempt++) {
+    if (attempt > 0) await new Promise((done) => setTimeout(done, pauseMs * attempt));
+    await shown();
+    if (stopped()) return false;
+    if (await draw()) return true;
+  }
+  return false;
 }
 
 /** Draws and saves a clip's thumbnail; true once it is stored. */

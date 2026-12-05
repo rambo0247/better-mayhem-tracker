@@ -18,7 +18,13 @@ function seeked(video: HTMLVideoElement, ms: number): Promise<boolean> {
 }
 
 /** Every sampled pixel of the area is see-through or close to black. */
-function blank(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): boolean {
+export function blank(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): boolean {
   const t = ctx.getTransform();
   const left = Math.round(x * t.a + t.e);
   const top = Math.round(y * t.d + t.f);
